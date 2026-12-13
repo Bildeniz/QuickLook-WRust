@@ -1,0 +1,14 @@
+# Build and packaging output
+/target/
+/dist/
+
+# Local application state and smoke-test output
+/UserData/
+/portable.lock
+/artifacts/
+/*.log
+
+# Windows Explorer and Visual Studio local files
+Thumbs.db
+Desktop.ini
+/.vs/

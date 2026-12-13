@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 1,
+  "environmentFields": [
+    "windowsBuild",
+    "osArchitecture",
+    "packageChannel",
+    "shellBuild",
+    "displayTopology",
+    "locale",
+    "powerProfile",
+    "dependencyProfile",
+    "fixtureLocationClass",
+    "previewSettings"
+  ],
+  "supportMatrix": [
+    {
+      "platform": "Windows 11 x64",
+      "channel": "portable",
+      "state": "planned first runtime baseline",
+      "dependency": "Verified QuickLook 4.6.0 ZIP, Explorer, clean standard-user session and matched Rust package"
+    },
+    {
+      "platform": "Windows 10 x64",
+      "channel": "portable and desktop installer",
+      "state": "pending platform selection and run",
+      "dependency": "Pinned OS build, reference artifacts for both channels, Explorer and common-dialog cases"
+    },
+    {
+      "platform": "Windows 11 x64",
+      "channel": "desktop installer",
+      "state": "pending artifact and run",
+      "dependency": "Pinned signed installer, startup/upgrade fixtures, and actual common-dialog test app"
+    },
+    {
+      "platform": "Windows 11 ARM64",
+      "channel": "portable and desktop installer",
+      "state": "pending ARM64 artifact and device",
+      "dependency": "Native ARM64 reference and candidate, native shell, and dependency availability"
+    },
+    {
+      "platform": "Windows Store targets",
+      "channel": "Store",
+      "state": "pending separate package and run",
+      "dependency": "Matching Store identity, tested startup and channel-appropriate selection paths"
+    }
+  ],
+  "cases": [
+    {
+      "id": "SEL-EXPLORER-01",
+      "paths": ["alpha.txt"],
+      "steps": [
+        "Open the fixture folder in Explorer and select alpha.txt.",
+        "Tap Space once. Wait for meaningful content, and record foreground focus.",
+        "Press Escape and observe the preview and selection."
+      ],
+      "checks": [
+        { "id": "real-content", "expected": true, "description": "QuickLook fixture alpha is visible as text." },
+        { "id": "shell-focus", "expected": true, "description": "Explorer keeps focus with the matched default focus policy." },
+        { "id": "closed", "expected": true, "description": "The preview closes and alpha.txt remains selected." }
+      ]
+    },
+    {
+      "id": "SEL-EXPLORER-02",
+      "paths": ["alpha.txt", "beta.txt"],
+      "steps": [
+        "Sort the fixture folder by name, select alpha.txt and tap Space.",
+        "Select beta.txt using Explorer's arrow navigation and wait for meaningful content."
+      ],
+      "checks": [
+        { "id": "selected-file-changed", "expected": true, "description": "The visible preview changes to the text of beta.txt." },
+        { "id": "one-transient-preview", "expected": true, "description": "A single transient preview remains visible." }
+      ]
+    },
+    {
+      "id": "INPUT-EDIT-01",
+      "paths": ["alpha.txt"],
+      "steps": [
+        "Close any preview, select alpha.txt in Explorer, enter rename mode with F2, and place the caret.",
+        "Tap Space and record the text-editing behavior. Press Escape to cancel the rename before committing."
+      ],
+      "checks": [
+        { "id": "space-entered-into-edit", "expected": true, "description": "Space is handled by the rename control." },
+        { "id": "preview-opened", "expected": false, "description": "A new preview appears while the rename edit is active." }
+      ]
+    },
+    {
+      "id": "INPUT-HOLD-01",
+      "paths": ["alpha.txt"],
+      "steps": [
+        "Confirm close-on-Space-release is enabled for a long hold.",
+        "Select alpha.txt in Explorer, hold Space for approximately one second, and release."
+      ],
+      "checks": [
+        { "id": "open-during-hold", "expected": true, "description": "A preview is visible before release." },
+        { "id": "close-after-hold", "expected": true, "description": "The preview closes after release." }
+      ]
+    },
+    {
+      "id": "PATH-UNICODE-01",
+      "paths": ["unicode-İ-ç.txt"],
+      "steps": ["Select the Turkish-character filename in Explorer and tap Space."],
+      "checks": [
+        { "id": "item-name", "expected": true, "description": "The intended filename is displayed with both characters preserved." },
+        { "id": "file-content", "expected": true, "description": "Türkçe QuickLook fixture is readable without replacement characters." }
+      ]
+    },
+    {
+      "id": "VIEWER-CODE-01",
+      "paths": ["sample.rs"],
+      "steps": ["Select sample.rs, tap Space and inspect the code preview."],
+      "checks": [
+        { "id": "code-content", "expected": true, "description": "The source line containing fn sample() and 42 is visible." }
+      ]
+    },
+    {
+      "id": "VIEWER-IMAGE-01",
+      "paths": ["two-colors.bmp"],
+      "steps": ["Select two-colors.bmp, tap Space and wait for decoded image content."],
+      "checks": [
+        { "id": "decoded-content", "expected": true, "description": "The preview displays red on the left and blue on the right as image content." }
+      ]
+    },
+    {
+      "id": "VIEWER-PDF-01",
+      "paths": ["page.pdf"],
+      "steps": ["Select page.pdf, tap Space and wait for the rendered page."],
+      "checks": [
+        { "id": "first-page-visible", "expected": true, "description": "One rendered page displays the words QuickLook fixture PDF." }
+      ]
+    },
+    {
+      "id": "VIEWER-TABLE-01",
+      "paths": ["values.csv"],
+      "steps": ["Select values.csv, tap Space and inspect the first visible rows and columns."],
+      "checks": [
+        { "id": "table-entries", "expected": true, "description": "A two-column table contains alpha with 1 and beta with 2." }
+      ]
+    },
+    {
+      "id": "VIEWER-ARCHIVE-01",
+      "paths": ["members.zip"],
+      "steps": ["Select members.zip, tap Space, and expand nested when necessary."],
+      "checks": [
+        { "id": "archive-entries", "expected": true, "description": "The archive listing contains alpha.txt and nested/beta.txt." }
+      ]
+    },
+    {
+      "id": "VIEWER-FOLDER-01",
+      "paths": ["sample-folder"],
+      "steps": ["Select sample-folder, tap Space and inspect the initial preview."],
+      "checks": [
+        { "id": "folder-preview", "expected": true, "description": "A preview identifies the selected subject as the sample folder." }
+      ]
+    },
+    {
+      "id": "VIEWER-FALLBACK-01",
+      "paths": ["unsupported.qlwfixture"],
+      "steps": ["Select unsupported.qlwfixture, tap Space and inspect the initial preview."],
+      "checks": [
+        { "id": "path-visible", "expected": true, "description": "A usable preview identifies the requested file." },
+        { "id": "viewer-crashed", "expected": false, "description": "The tray app crashes or stops handling previews." }
+      ]
+    }
+  ]
+}

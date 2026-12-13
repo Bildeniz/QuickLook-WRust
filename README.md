@@ -1,0 +1,50 @@
+# QuickLook-WRust
+
+<img src="assets/quicklook-wrust.png" alt="QuickLook-WRust logo" width="128" height="128">
+
+QuickLook-WRust is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text and basic file or folder information.
+
+The project aims to open previews faster and use less memory than QuickLook. The [roadmap](progress.md) tracks the planned viewers, Rust plugin SDK and matched performance comparisons.
+
+## Build and run
+
+Use the Microsoft C++ build tools with a Windows SDK and Rust 1.88 or later. CI pins Rust 1.100.1.
+
+```powershell
+cargo build --release --locked
+./target/release/quicklook-wrust.exe
+./target/release/quicklook-wrust.exe --invoke 'C:/example/notes.txt'
+```
+
+In Explorer, select a file and press Space. Use the tray menu to choose a file, open settings, reload settings, restart or quit. The preview exposes native window controls, pin, default open and a More menu. F5 reloads, F11 toggles fullscreen, and Escape closes the active preview. Holding Space for 750 ms can close its transient preview on release.
+
+A second invocation sends its command to the current per-user Windows session. The public controls are `--toggle`, `--invoke`, `--switch`, `--close`, `--reload`, `--fullscreen`, `--open`, `--forget`, `--settings`, `--reload-settings` and `--quit`. Pass a path as the first argument with optional `--top` or `--pin` to request a combined preview action.
+
+## Settings and verification
+
+The tray can create and open `%APPDATA%\QuickLook-WRust\settings.json`. Place a `portable.lock` marker next to the binary to use its `UserData` directory. The schema is version 1. Boolean keys include `show_tray`, `topmost`, `focus_on_open`, `close_on_lost_focus`, `close_on_space_hold`, `show_in_taskbar`, `show_transition`, `show_reload`, `auto_reload` and `allowlist_enabled`. Set `theme` to `system`, `light` or `dark`. Extension lists use `extension_allowlist` and `extension_blocklist`. Reload settings from the tray or CLI after editing.
+
+Run the Rust checks and use PowerShell 7 for the native smoke script.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/quicklook-wrust.exe
+```
+
+The native smoke script uses a unique data directory and generated files. It checks resident commands, Unicode input paths, generation changes, fullscreen round trips, closure and shutdown without restarting an installed QuickLook. It collects application-level timing and private memory samples. Enable opt-in JSONL timing for local diagnostics by setting `QUICKLOOK_WRUST_TRACE=1` before starting the resident process. The [reference replay guide](scripts/reference-smoke.md) explains how to collect comparable upstream data in a separate test session.
+
+## Current scope
+
+The core path uses Win32, native controls, Shell COM and Rust preview workers. Explorer and Desktop selection and Everything 1.5 have code paths. The [implementation status](progress.md#p0-p2-implementation-status) identifies which flows have been exercised and lists pending shell and rendering coverage.
+
+Existing QuickLook plugin and WPF compatibility are reserved for a later, separately confirmed release. See the [current scope decision](agents.md#current-release-scope).
+
+## Upstream reference
+
+QL-Win QuickLook is the behavior and benchmark reference. The [upstream analysis](agents.md#reference-and-evidence) records the pinned source revision, the QuickLook 4.6.0 portable release and the evidence used in the roadmap.
+
+## License
+
+QuickLook-WRust is licensed under the [Apache License, Version 2.0](LICENSE). Upstream QuickLook and third-party dependencies are governed by their respective licenses. Use `cargo metadata --locked --format-version 1` to inspect the declared licenses of Cargo dependencies.
