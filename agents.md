@@ -264,3 +264,23 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 | TextViewer | `ev_6695d36e30f180e5ce3eb853b3b10dd783b7f1bfa9bf14a454b7be34766da698` |
 | ThumbnailViewer | `ev_e3c4025e8249e1249ea1ef0a524b952ddc93acb0b6bb1732d6803fe1055be593` |
 | VideoViewer | `ev_8464892ada4a9166b1ade8a1484af312919bdb0d3a0f0664d34da6db5e9ed914` |
+
+## Implementation change log
+
+Record every code change that alters host behavior here, with the cause and the verification used.
+
+### 2026-12-13 — Native host alpha robustness review
+
+Baseline before the review: `cargo fmt --check`, `cargo clippy -D warnings`, 17 unit tests and the release native smoke all passed. The review read the controller, input state machine, protocol, settings, UI-thread loop, tray, keyboard hook, IPC, workers, Shell selection, Share and preview window code against the P0–P2 acceptance rows in [progress.md](progress.md).
+
+| Area | Defect | Change |
+|---|---|---|
+| UI-thread wake-up (`src/windows/mod.rs`, `run`) | The owner deduplicates wake-ups with `wake_posted`. A modal loop entered by a handler (Open With, file picker, About box, popup menu) consumes thread-level `WAKE` messages without clearing the flag, so later keyboard, IPC or worker events could sit undelivered until an unrelated window message arrived. | The loop now clears the flag and drains every queue repeatedly until a pass finds no work. An event sent after the last empty pass sees a cleared flag and posts a new wake-up. |
+| About dialog (`tray::UPDATES`) | `MessageBoxW` ran on the UI thread, which stalled selection, IPC (clients saw 1.2 s timeouts) and tray handling while the dialog was open. | The dialog runs on its own short-lived thread, and a static guard allows one dialog at a time. |
+| Large text preview (`src/windows/work.rs`) | A native multiline edit wraps one unbroken run in quadratic time. A 256 KiB minified or binary-like text file froze the UI thread for about 3 s inside `set_content`. | `break_long_words` inserts a line break into any non-whitespace run longer than 256 characters before the Windows line-ending conversion. Measured cost drops to about 170 ms for the same size, and ordinary prose is unchanged. |
+
+New tests: `work::tests::long_unbroken_runs_are_broken_but_ordinary_text_is_untouched` and `preview::tests::content_edit_accepts_the_full_bounded_preview`, which confirms the edit control accepts the full 256 KiB preview limit.
+
+Verification after the change: `cargo fmt --all -- --check`, `cargo clippy --offline --locked --all-targets -- -D warnings`, `cargo test --offline --locked --all-targets` (19 tests) and `pwsh -File ./scripts/native-smoke.ps1` against a fresh release build (passed, about 2.8 MB active private bytes in the smoke process).
+
+Known open items found during the review and left unchanged because they need live-desktop evidence or a product decision: an unreadable `settings.json` falls back to defaults and the next tray toggle overwrites it, and the file-stamp comparison includes attributes, so attribute-only changes trigger a reload. Windows ANSI (non-UTF-8, non-BOM) text files show the size summary rather than text until the text viewer in P4.

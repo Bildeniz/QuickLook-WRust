@@ -29,6 +29,7 @@ use windows_sys::Win32::{
 };
 
 const MAX_TEXT: u64 = 256 * 1024;
+const MAX_WORD: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stamp {
@@ -311,7 +312,27 @@ fn read_text(path: &Path, size: u64, cancel: &AtomicBool) -> io::Result<Option<S
     if size > MAX_TEXT {
         text.push_str("\r\n\r\n[Preview limited to the first 256 KiB]");
     }
-    Ok(Some(windows_lines(&text)))
+    Ok(Some(windows_lines(&break_long_words(&text))))
+}
+
+/// A native edit control wraps an unbroken run in quadratic time, which freezes the UI
+/// thread for minified or binary-like text, so long runs are broken for display.
+fn break_long_words(text: &str) -> String {
+    let mut result = String::with_capacity(text.len() + text.len() / MAX_WORD);
+    let mut run = 0;
+    for character in text.chars() {
+        if character.is_whitespace() {
+            run = 0;
+        } else {
+            if run == MAX_WORD {
+                result.push('\n');
+                run = 0;
+            }
+            run += 1;
+        }
+        result.push(character);
+    }
+    result
 }
 
 fn decode_text(bytes: &[u8], clipped: bool) -> Option<String> {
@@ -399,5 +420,21 @@ mod tests {
         assert_eq!(decode_text(&[97, 0], false), None);
         assert_eq!(decode_text(&[97, 0xc3], true).as_deref(), Some("a"));
         assert_eq!(windows_lines("a\nb\r\nc"), "a\r\nb\r\nc");
+    }
+
+    #[test]
+    fn long_unbroken_runs_are_broken_but_ordinary_text_is_untouched() {
+        let prose = "word ".repeat(200);
+        assert_eq!(break_long_words(&prose), prose);
+        let run = "é".repeat(MAX_WORD * 2 + 1);
+        let broken = break_long_words(&run);
+        assert_eq!(
+            broken
+                .lines()
+                .map(|line| line.chars().count())
+                .collect::<Vec<_>>(),
+            [MAX_WORD, MAX_WORD, 1]
+        );
+        assert_eq!(broken.replace('\n', ""), run);
     }
 }

@@ -311,33 +311,46 @@ pub fn run() -> io::Result<()> {
                 DispatchMessageW(&message);
             }
         }
-        events.wake_posted.store(false, Ordering::Release);
-        while let Ok(event) = preview_events.try_recv() {
-            app.preview_event(event);
-        }
-        while let Ok(event) = receiver.try_recv() {
-            app.event(event);
-            if app.exit {
+        // A modal loop entered by a handler can swallow the thread's WAKE message, so the
+        // flag is cleared and the queues are drained again until a pass finds no work.
+        loop {
+            events.wake_posted.store(false, Ordering::Release);
+            let mut worked = false;
+            while let Ok(event) = preview_events.try_recv() {
+                worked = true;
+                app.preview_event(event);
+            }
+            while let Ok(event) = receiver.try_recv() {
+                worked = true;
+                app.event(event);
+                if app.exit {
+                    break;
+                }
+            }
+            while !app.exit {
+                let Ok(pending) = control_requests.try_recv() else {
+                    break;
+                };
+                worked = true;
+                if pending.claim() {
+                    let _ = pending.reply.send(app.command(pending.request));
+                }
+            }
+            if events.input_overflow.swap(false, Ordering::AcqRel) {
+                worked = true;
+                while input_events.try_recv().is_ok() {}
+                app.event(Event::SessionReset);
+            }
+            while !app.exit {
+                let Ok(event) = input_events.try_recv() else {
+                    break;
+                };
+                worked = true;
+                app.event(event);
+            }
+            if !worked || app.exit {
                 break;
             }
-        }
-        while !app.exit {
-            let Ok(pending) = control_requests.try_recv() else {
-                break;
-            };
-            if pending.claim() {
-                let _ = pending.reply.send(app.command(pending.request));
-            }
-        }
-        if events.input_overflow.swap(false, Ordering::AcqRel) {
-            while input_events.try_recv().is_ok() {}
-            app.event(Event::SessionReset);
-        }
-        while !app.exit {
-            let Ok(event) = input_events.try_recv() else {
-                break;
-            };
-            app.event(event);
         }
     }
     app.log("shutdown", None, None);
@@ -914,20 +927,32 @@ impl App {
                 self.apply_live_settings();
             }
             tray::UPDATES => {
-                let version = concat!(
-                    "QuickLook-WRust ",
-                    env!("CARGO_PKG_VERSION"),
-                    "\r\nPortable development build"
-                );
-                // SAFETY: the message strings live through the modal dialog.
-                unsafe {
-                    MessageBoxW(
-                        null_mut(),
-                        wide(version).as_ptr(),
-                        wide("About QuickLook-WRust").as_ptr(),
-                        MB_OK | MB_ICONINFORMATION,
-                    )
-                };
+                static SHOWING: AtomicBool = AtomicBool::new(false);
+                if !SHOWING.swap(true, Ordering::AcqRel) {
+                    // The dialog's modal loop must not block selection, IPC or tray handling.
+                    let shown = std::thread::Builder::new()
+                        .name("quicklook-about".into())
+                        .spawn(|| {
+                            let version = concat!(
+                                "QuickLook-WRust ",
+                                env!("CARGO_PKG_VERSION"),
+                                "\r\nPortable development build"
+                            );
+                            // SAFETY: the message strings live through the modal dialog.
+                            unsafe {
+                                MessageBoxW(
+                                    null_mut(),
+                                    wide(version).as_ptr(),
+                                    wide("About QuickLook-WRust").as_ptr(),
+                                    MB_OK | MB_ICONINFORMATION,
+                                )
+                            };
+                            SHOWING.store(false, Ordering::Release);
+                        });
+                    if shown.is_err() {
+                        SHOWING.store(false, Ordering::Release);
+                    }
+                }
             }
             tray::RESTART => {
                 let started = std::env::current_exe().and_then(|exe| {

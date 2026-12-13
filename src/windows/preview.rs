@@ -1298,6 +1298,17 @@ mod tests {
     use std::sync::mpsc::channel;
 
     #[test]
+    fn content_edit_accepts_the_full_bounded_preview() {
+        let (sink, _events) = channel();
+        let window = PreviewWindow::create(0, 1, sink, PreviewOptions::default()).unwrap();
+        let text = "The quick brown fox jumps over the lazy dog 0123456789.\r\n".repeat(4_500);
+        window.set_content("big.txt", &text);
+        // SAFETY: the test owns the live window and its content control.
+        let length = unsafe { GetWindowTextLengthW(window.state.controls.get().content) };
+        assert_eq!(length as usize, text.len());
+    }
+
+    #[test]
     fn native_pin_button_wakes_the_owner_and_shows_the_current_action() {
         let (sink, events) = channel();
         let window = PreviewWindow::create(0, 1, sink, PreviewOptions::default()).unwrap();
