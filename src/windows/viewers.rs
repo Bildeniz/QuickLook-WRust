@@ -31,6 +31,20 @@ use windows_sys::Win32::Security::Cryptography::{
 
 const INFO: &str = "builtin.info";
 const TEXT: &str = "builtin.text";
+const THUMBNAIL: &str = "builtin.thumbnail";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Display {
+    Document,
+    Information,
+    Thumbnail,
+}
+
+pub(super) struct Rendered {
+    pub body: String,
+    pub actions: Vec<MenuAction>,
+    pub display: Display,
+}
 
 #[derive(Clone, Debug)]
 pub struct MenuAction {
@@ -58,6 +72,7 @@ impl Catalog {
     fn discover(&self) -> Result<Registry, ViewerError> {
         let mut registry = Registry::new(Arc::new(Builtin::new(INFO, "File information")))?;
         registry.register(Arc::new(Builtin::new(TEXT, "Text")))?;
+        registry.register(Arc::new(Builtin::new(THUMBNAIL, "Thumbnail")))?;
         if !self.approvals.is_empty() {
             let bundled = std::env::current_exe()
                 .ok()
@@ -86,9 +101,13 @@ impl Catalog {
         input: ViewerInput<'_>,
         requested: Option<&str>,
         cancel: Arc<AtomicBool>,
-    ) -> (String, Vec<MenuAction>) {
+    ) -> Rendered {
         let Ok(registry) = self.registry.get_or_init(|| self.discover()) else {
-            return (info(&input), Vec::new());
+            return Rendered {
+                body: info(&input),
+                actions: vec![],
+                display: Display::Information,
+            };
         };
         let options = OpenOptions {
             overrides: &self.overrides,
@@ -97,15 +116,18 @@ impl Catalog {
         let route = requested.map_or(Route::Automatic, Route::Named);
         let file = input.kind == ItemKind::File;
         let Ok(opened) = registry.open(request, input, route, &options, cancel) else {
-            return (
-                "This viewer is unavailable. Press F5 to select automatically.".into(),
-                Vec::new(),
-            );
+            return Rendered {
+                body: "This viewer is unavailable. Press F5 to select automatically.".into(),
+                actions: vec![],
+                display: Display::Document,
+            };
         };
         let mut actions = Vec::new();
         if file {
             for choice in &opened.eligible {
-                if choice.id != opened.choice.id {
+                if choice.id != opened.choice.id
+                    && (choice.id != THUMBNAIL || super::design::extension(input.path).is_some())
+                {
                     actions.push(MenuAction {
                         label: format!("Reopen as {}", choice.title),
                         action: Action::Reopen {
@@ -138,7 +160,16 @@ impl Catalog {
             sdk::Content::Text { text, .. } if opened.choice.id == TEXT => text,
             _ => windows_lines(&break_long_words(&opened.document.display_text())),
         };
-        (body, actions)
+        let display = match opened.choice.id.as_str() {
+            INFO => Display::Information,
+            THUMBNAIL => Display::Thumbnail,
+            _ => Display::Document,
+        };
+        Rendered {
+            body,
+            actions,
+            display,
+        }
     }
 }
 
@@ -165,14 +196,17 @@ impl Builtin {
             spec: ViewerSpec {
                 id: id.into(),
                 title: title.into(),
-                priority: -5,
+                priority: if id == THUMBNAIL { 0 } else { -5 },
                 class: ViewerClass::Builtin,
                 dependencies: vec![],
-                formats: vec![if id == TEXT {
-                    Format::File
-                } else {
-                    Format::Any
-                }],
+                formats: match id {
+                    TEXT => vec![Format::File],
+                    THUMBNAIL => crate::thumbnail::FORMATS
+                        .iter()
+                        .map(|ext| Format::Extension((*ext).into()))
+                        .collect(),
+                    _ => vec![Format::Any],
+                },
             },
             cache: Arc::new(Mutex::new(RenderCache::new(2 * 1024 * 1024))),
         }
@@ -185,10 +219,10 @@ impl Viewer for Builtin {
     }
 
     fn probe(&self, probe: &Probe<'_>) -> Result<bool, ViewerError> {
-        if self.spec.id == INFO {
+        if self.spec.id != TEXT {
             return Ok(true);
         }
-        if probe.kind() != ItemKind::File {
+        if probe.kind() != ItemKind::File || probe.size() == Some(0) {
             return Ok(false);
         }
         let Some(bytes) = probe.bytes(0, probe.available_bytes().min(8192)) else {
@@ -422,7 +456,7 @@ mod tests {
     use super::*;
 
     fn display(catalog: &Catalog, body: &[u8], route: Option<&str>) -> (String, Vec<MenuAction>) {
-        catalog.render(
+        let rendered = catalog.render(
             RequestId {
                 window: 1,
                 generation: 1,
@@ -435,7 +469,8 @@ mod tests {
             },
             route,
             Arc::new(AtomicBool::new(false)),
-        )
+        );
+        (rendered.body, rendered.actions)
     }
 
     #[test]

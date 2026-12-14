@@ -1,4 +1,4 @@
-use super::viewers::MenuAction;
+use super::{shell_art::Bitmap, viewers::MenuAction};
 use quicklook_wrust::{controller::RequestId, sdk::Action};
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -24,13 +24,16 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_ENDELLIPSIS, SS_NOPREFIX};
+use windows_sys::Win32::System::SystemServices::{
+    SS_CENTERIMAGE, SS_ENDELLIPSIS, SS_NOPREFIX, SS_OWNERDRAW,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, EM_LINEINDEX, EM_SCROLLCARET, EM_SETMARGINS, EM_SETSEL, ODS_FOCUS,
     ODS_HOTLIGHT, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_BUTTON,
 };
+use windows_sys::Win32::UI::Controls::{EM_GETLINECOUNT, ShowScrollBar};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -38,6 +41,8 @@ use windows_sys::w;
 
 #[path = "locale.rs"]
 mod locale;
+#[path = "picture.rs"]
+mod picture;
 use locale::Labels;
 
 const CLASS_NAME: &str = "QuickLookWRust.NativePreview";
@@ -94,6 +99,14 @@ const TOPMOST: usize = 8;
 const MAXIMIZE: usize = 9;
 const FULLSCREEN: usize = 10;
 const CLOSE: usize = 11;
+const ART: usize = 12;
+const HYDRATE: usize = 13;
+const ZOOM_IN: usize = 14;
+const ZOOM_OUT: usize = 15;
+const FIT: usize = 16;
+const INVERT: usize = 17;
+const COPY_IMAGE: usize = 18;
+const SAVE_IMAGE: usize = 19;
 const FIRST_VIEWER_ACTION: usize = 100;
 const CHECK_FOCUS: u32 = WM_APP + 21;
 
@@ -105,6 +118,7 @@ pub enum PreviewEvent {
     Pin(WindowId),
     Viewer(RequestId, Action),
     Share(RequestId),
+    Hydrate(RequestId),
     Fullscreen(WindowId),
     Closed(WindowId),
 }
@@ -147,6 +161,8 @@ struct Controls {
     topmost: HWND,
     more: HWND,
     heading: HWND,
+    item_name: HWND,
+    art: HWND,
     content: HWND,
 }
 
@@ -160,6 +176,8 @@ struct WindowState {
     id: WindowId,
     request: Cell<RequestId>,
     actions: RefCell<Vec<MenuAction>>,
+    picture: RefCell<Option<picture::Picture>>,
+    online: Cell<bool>,
     thread_id: u32,
     sink: Sender<PreviewEvent>,
     options: Cell<PreviewOptions>,
@@ -169,6 +187,7 @@ struct WindowState {
     font: Cell<HFONT>,
     heading_font: Cell<HFONT>,
     content_font: Cell<HFONT>,
+    name_font: Cell<HFONT>,
     palette: Cell<Option<Palette>>,
     surface: Cell<HBRUSH>,
     content_surface: Cell<HBRUSH>,
@@ -203,6 +222,8 @@ impl PreviewWindow {
                 generation: 0,
             }),
             actions: RefCell::default(),
+            picture: RefCell::default(),
+            online: Cell::new(false),
             // SAFETY: the owner of the preview is the calling thread.
             thread_id: unsafe { GetCurrentThreadId() },
             sink,
@@ -213,6 +234,7 @@ impl PreviewWindow {
             font: Cell::new(null_mut()),
             heading_font: Cell::new(null_mut()),
             content_font: Cell::new(null_mut()),
+            name_font: Cell::new(null_mut()),
             palette: Cell::new(None),
             surface: Cell::new(null_mut()),
             content_surface: Cell::new(null_mut()),
@@ -314,6 +336,35 @@ impl PreviewWindow {
         self.state.actions.replace(actions);
     }
 
+    pub fn is_online_only(&self) -> bool {
+        self.state.online.get()
+    }
+
+    pub fn set_picture(&self, bitmap: Option<Bitmap>, online: bool) {
+        self.state.online.set(online);
+        let previous = self
+            .state
+            .picture
+            .replace(bitmap.and_then(picture::Picture::new));
+        let hwnd = self.state.hwnd.get();
+        if !hwnd.is_null() && (previous.is_some() || self.state.picture.borrow().is_some()) {
+            // SAFETY: both children and their parent are owned by this UI thread.
+            unsafe {
+                layout(hwnd, &self.state);
+                InvalidateRect(self.state.controls.get().art, null(), 1);
+                InvalidateRect(hwnd, null(), 1);
+            }
+        }
+    }
+
+    pub fn set_progress(&self, text: &str) {
+        let text = wide(text, true);
+        if !self.state.hwnd.get().is_null() {
+            // SAFETY: the live HWND owns this edit and the buffer is terminated.
+            unsafe { SetWindowTextW(self.state.controls.get().content, text.as_ptr()) };
+        }
+    }
+
     pub fn go_to_line(&self, number: u32) -> bool {
         let Some(index) = number.checked_sub(1) else {
             return false;
@@ -337,6 +388,14 @@ impl PreviewWindow {
             return;
         }
         let controls = self.state.controls.get();
+        let has_picture = self.state.picture.borrow().is_some();
+        let text = if has_picture {
+            text.strip_prefix(title)
+                .and_then(|s| s.strip_prefix("\r\n\r\n"))
+                .unwrap_or(text)
+        } else {
+            text
+        };
         let title = wide(
             if title.is_empty() {
                 self.state.labels.heading
@@ -350,7 +409,13 @@ impl PreviewWindow {
         unsafe {
             SetWindowTextW(hwnd, title.as_ptr());
             SetWindowTextW(controls.heading, title.as_ptr());
+            if has_picture {
+                SetWindowTextW(controls.item_name, title.as_ptr());
+            }
             SetWindowTextW(controls.content, text.as_ptr());
+            if has_picture {
+                update_information_scroll(&self.state);
+            }
         }
     }
 
@@ -576,6 +641,7 @@ unsafe extern "system" fn window_proc(
                     state.font.replace(null_mut()),
                     state.heading_font.replace(null_mut()),
                     state.content_font.replace(null_mut()),
+                    state.name_font.replace(null_mut()),
                     state.surface.replace(null_mut()),
                     state.content_surface.replace(null_mut()),
                 ] {
@@ -665,7 +731,7 @@ unsafe extern "system" fn window_proc(
                         brush
                     }) as LRESULT;
                 }
-                if lparam as HWND == controls.content
+                if (lparam as HWND == controls.content || lparam as HWND == controls.item_name)
                     && let Some(palette) = state.palette.get()
                 {
                     SetBkColor(dc, palette.canvas);
@@ -678,10 +744,21 @@ unsafe extern "system" fn window_proc(
             }
             WM_DRAWITEM if lparam != 0 => {
                 let item = &*(lparam as *const DRAWITEMSTRUCT);
+                if item.CtlID == ART as u32 {
+                    picture::paint(state, item);
+                    return 1;
+                }
                 if item.CtlType == ODT_BUTTON {
                     paint_button(state, item);
                     return 1;
                 }
+            }
+            WM_MOUSEWHEEL if picture::has_thumbnail(state) => {
+                let delta = (wparam >> 16) as i16;
+                if delta != 0 {
+                    picture::command(state, if delta > 0 { ZOOM_IN } else { ZOOM_OUT });
+                }
+                return 0;
             }
             WM_COMMAND if lparam != 0 && wparam >> 16 == BN_CLICKED as usize => {
                 let command = wparam & 0xffff;
@@ -720,6 +797,8 @@ unsafe fn run_command(hwnd: HWND, state: &WindowState, command: usize) {
         COPY_PATH => dispatch(Action::CopyPath),
         SHARE => emit(state, |_| PreviewEvent::Share(request)),
         RELOAD => dispatch(Action::Reload),
+        HYDRATE if state.online.get() => emit(state, |_| PreviewEvent::Hydrate(request)),
+        ZOOM_IN..=SAVE_IMAGE => picture::command(state, command),
         FIRST_VIEWER_ACTION.. => {
             if let Some(entry) = state.actions.borrow().get(command - FIRST_VIEWER_ACTION) {
                 dispatch(entry.action.clone());
@@ -785,6 +864,23 @@ unsafe fn more_menu(hwnd: HWND, state: &WindowState) -> usize {
         append(0, OPEN_WITH, labels.open_with);
         append(0, COPY_PATH, labels.copy_path);
         append(0, SHARE, labels.share);
+        if state.online.get() {
+            append(0, HYDRATE, "Download and preview");
+        }
+        if picture::has_thumbnail(state) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            append(0, ZOOM_IN, "Zoom in");
+            append(0, ZOOM_OUT, "Zoom out");
+            append(0, FIT, "Fit to window");
+            let inverted = state.picture.borrow().as_ref().is_some_and(|p| p.inverted);
+            append(
+                if inverted { MF_CHECKED } else { 0 },
+                INVERT,
+                "Invert colors",
+            );
+            append(0, COPY_IMAGE, "Copy image");
+            append(0, SAVE_IMAGE, "Save as PNG…");
+        }
         let show_reload = state.options.get().show_reload;
         if show_reload {
             append(0, RELOAD, labels.reload);
@@ -881,6 +977,12 @@ unsafe fn create_controls(
         WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX,
         0,
     )?;
+    let item_name = child(
+        w!("STATIC"),
+        "",
+        SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX,
+        0,
+    )?;
     // The static label immediately precedes the edit in Win32 control order.
     // The native accessibility provider uses its text for the read-only edit's name.
     child(w!("STATIC"), labels.content, SS_NOPREFIX, usize::MAX)?;
@@ -890,6 +992,8 @@ unsafe fn create_controls(
         topmost,
         more,
         heading,
+        item_name,
+        art: child(w!("STATIC"), "Preview artwork", SS_OWNERDRAW, ART)?,
         content: child(
             w!("EDIT"),
             "",
@@ -971,14 +1075,53 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             button_height,
             has_title,
         );
+        let (art, mut text) = picture::bounds(state, margin, body_top, body_width, body_height);
+        position_child(
+            controls.art,
+            art.left,
+            art.top,
+            art.right - art.left,
+            art.bottom - art.top,
+            art.right > art.left,
+        );
+        let has_art = art.right > art.left;
+        let heading_height = px(32).min((text.bottom - text.top).max(0));
+        position_child(
+            controls.item_name,
+            text.left + px(5),
+            text.top,
+            (text.right - text.left - px(10)).max(0),
+            heading_height,
+            has_art,
+        );
+        if has_art {
+            text.top = (text.top + heading_height + px(8)).min(text.bottom);
+        }
         MoveWindow(
             controls.content,
-            margin,
-            body_top,
-            body_width,
-            body_height,
+            text.left,
+            text.top,
+            text.right - text.left,
+            text.bottom - text.top,
             1,
         );
+        update_information_scroll(state);
+    }
+}
+
+unsafe fn update_information_scroll(state: &WindowState) {
+    let edit = state.controls.get().content;
+    let mut rect = RECT::default();
+    // SAFETY: the native edit belongs to this preview. Re-evaluate wrapping
+    // after a resize so a short summary does not show a disabled scroll bar.
+    unsafe {
+        let show = state.picture.borrow().is_none()
+            || GetClientRect(edit, &mut rect) == 0
+            || SendMessageW(edit, EM_GETLINECOUNT, 0, 0) as i32 * scaled(21, state.dpi.get())
+                > rect.bottom;
+        if (GetWindowLongW(edit, GWL_STYLE) as u32 & WS_VSCROLL != 0) != show {
+            ShowScrollBar(edit, SB_VERT, i32::from(show));
+        }
     }
 }
 
@@ -1014,6 +1157,7 @@ unsafe fn update_fonts(state: &WindowState) {
         let base = create_font(scaled(13, dpi), FW_NORMAL);
         let heading = create_font(scaled(14, dpi), FW_SEMIBOLD);
         let content = create_font(scaled(15, dpi), FW_NORMAL);
+        let name = create_font(scaled(21, dpi), FW_SEMIBOLD);
         let stock = GetStockObject(DEFAULT_GUI_FONT);
         for (control, font) in [
             (controls.topmost, base),
@@ -1021,6 +1165,7 @@ unsafe fn update_fonts(state: &WindowState) {
             (controls.pin, base),
             (controls.more, base),
             (controls.heading, heading),
+            (controls.item_name, name),
             (controls.content, content),
         ] {
             SendMessageW(
@@ -1041,6 +1186,7 @@ unsafe fn update_fonts(state: &WindowState) {
             state.font.replace(base),
             state.heading_font.replace(heading),
             state.content_font.replace(content),
+            state.name_font.replace(name),
         ] {
             if !old.is_null() {
                 DeleteObject(old);

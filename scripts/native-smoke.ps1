@@ -46,6 +46,23 @@ namespace QuickLookRustSmoke
             IntPtr window, uint message, IntPtr parameter, StringBuilder text, uint flags, uint timeout, out IntPtr result);
         [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] private static extern IntPtr SendScalar(
             IntPtr window, uint message, IntPtr parameter, IntPtr data, uint flags, uint timeout, out IntPtr result);
+        [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr parent, int id);
+        [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr window);
+        [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr dc);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect bounds);
+        [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr dc, int x, int y);
+        [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+
+        public static uint ArtworkCenter(IntPtr preview)
+        {
+            var child = GetDlgItem(preview, 12);
+            Rect bounds;
+            if (child == IntPtr.Zero || !IsWindowVisible(child) || !GetClientRect(child, out bounds)) return uint.MaxValue;
+            var dc = GetDC(child);
+            if (dc == IntPtr.Zero) return uint.MaxValue;
+            try { return GetPixel(dc, bounds.Right / 2, bounds.Bottom / 2); }
+            finally { ReleaseDC(child, dc); }
+        }
 
         public static IntPtr Find(int process, string title)
         {
@@ -74,15 +91,18 @@ namespace QuickLookRustSmoke
         }
 
         // Exercise the same command handler as More, without moving the user's mouse.
-        public static void InvokeViewerCommand(IntPtr preview, int process, int index)
+        public static void Command(IntPtr preview, int process, int command)
         {
             uint owner;
             GetWindowThreadProcessId(preview, out owner);
             if (owner != (uint)process) throw new InvalidOperationException("Unexpected preview owner.");
             IntPtr result;
-            const int firstViewerAction = 100;
-            if (SendScalar(preview, 0x0111, new IntPtr(firstViewerAction + index), preview, 2, 500, out result) == IntPtr.Zero)
+            if (SendScalar(preview, 0x0111, new IntPtr(command), preview, 2, 500, out result) == IntPtr.Zero)
                 throw new InvalidOperationException("The preview did not accept the viewer command.");
+        }
+        public static void InvokeViewerCommand(IntPtr preview, int process, int index)
+        {
+            Command(preview, process, 100 + index);
         }
 
         public static int CaretPosition(IntPtr preview)
@@ -144,6 +164,53 @@ function Get-ResidentSample {
         threads = $hostProcess.Threads.Count
         cpu_ms = $hostProcess.TotalProcessorTime.TotalMilliseconds
     }
+}
+
+function Test-Information {
+    $tree = Join-Path $run 'Sample folder'
+    $child = New-Item -Path (Join-Path $tree 'Nested') -ItemType Directory -Force
+    $empty = Join-Path $tree 'Empty.txt'
+    [IO.File]::WriteAllBytes($empty, [byte[]]@())
+    $unknown = Join-Path $child.FullName 'Binary.data'
+    [IO.File]::WriteAllBytes($unknown, [byte[]](0,1,2,3))
+    $broken = Join-Path $run 'Broken.fig'
+    [IO.File]::WriteAllBytes($broken, [byte[]](80,75,3,4))
+    $missing = Join-Path $run 'Missing.data'
+    foreach ($case in @(
+        @{ path = $tree; expected = 'Contains: 2 files, 1 folder'; size = 'Size: 4 bytes' },
+        @{ path = $empty; expected = 'Size: 0 bytes'; size = 'Modified: ' },
+        @{ path = $unknown; expected = 'Kind: File'; size = 'Size: 4 bytes' },
+        @{ path = $broken; expected = 'No thumbnail available.'; size = 'Size: 4 bytes' },
+        @{ path = $missing; expected = 'no longer available'; size = '' }
+    )) {
+        Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $case.path))
+        Wait-Until -What $case.expected -Milliseconds 10000 -Condition {
+            $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($case.path))
+            $body = [QuickLookRustSmoke.WindowProbe]::ReadContent($window)
+            $body.Contains($case.expected) -and $body.Contains($case.size)
+        }
+    }
+    # A generated design container with a solid red, 16 x 16 thumbnail.
+    $design = Join-Path $run 'Preview.fig'
+    $zip = [IO.Compression.ZipFile]::Open($design, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $stream = $zip.CreateEntry('thumbnail.png').Open()
+        try {
+            $pixels = [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAdSURBVDhPY/jPwPCfEsyALkAqHjVg1IBRAwaLAQAwxP4Q7zYsrwAAAABJRU5ErkJggg==')
+            $stream.Write($pixels, 0, $pixels.Length)
+        } finally { $stream.Dispose() }
+    } finally { $zip.Dispose() }
+    Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $design))
+    Wait-Until -What 'a red embedded thumbnail' -Milliseconds 10000 -Condition {
+        $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Preview.fig')
+        [QuickLookRustSmoke.WindowProbe]::ArtworkCenter($window) -eq 0x0000ff
+    }
+    $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Preview.fig')
+    [QuickLookRustSmoke.WindowProbe]::Command($window, $hostProcess.Id, 17)
+    Wait-Until -What 'the inverted cyan thumbnail' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ArtworkCenter($window) -eq 0xffff00
+    }
+    Send-ResidentCommand -Arguments @('--close')
 }
 
 function Test-NativeWorker {
@@ -327,6 +394,7 @@ try {
     if (@(Get-Trace | Where-Object { $_.event -eq 'close_acknowledged' -and $_.window -eq $pin.window }).Count) {
         throw 'Closing the transient preview closed the pinned preview.'
     }
+    Test-Information
     if ($Worker) { Test-NativeWorker }
 
     Send-ResidentCommand -Arguments @('--quit')
@@ -360,6 +428,7 @@ try {
         pinned_reload_and_isolation_verified = $true
         dotted_directory_admission_verified = $true
         external_unicode_content_verified = $true
+        metadata_and_thumbnail_verified = $true
         simultaneous_start_verified = $true
         worker_round_trip_verified = [bool]$Worker
         trace = (Join-Path $run 'preview-trace.jsonl')

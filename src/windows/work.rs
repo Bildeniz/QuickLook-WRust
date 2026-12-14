@@ -1,6 +1,6 @@
 use super::{
-    Event, WakeSender, selection,
-    viewers::{Catalog, MenuAction},
+    Event, WakeSender, design, info, selection, shell_art,
+    viewers::{Catalog, Display, MenuAction},
 };
 use quicklook_wrust::controller::RequestId;
 use quicklook_wrust::viewer::{ItemKind, ProbeLimits, ViewerInput};
@@ -51,6 +51,8 @@ pub struct Content {
     pub body: String,
     pub stamp: Option<Stamp>,
     pub actions: Vec<MenuAction>,
+    pub picture: Option<shell_art::Bitmap>,
+    pub online: bool,
 }
 
 pub enum Work {
@@ -60,6 +62,7 @@ pub enum Work {
         cancel: Arc<AtomicBool>,
         catalog: Arc<Catalog>,
         viewer: Option<String>,
+        hydrate: bool,
     },
     Check(RequestId, PathBuf, Arc<AtomicBool>),
     CheckDirectory(u64, PathBuf),
@@ -169,7 +172,7 @@ impl Workers {
                 .name(format!("quicklook-content-{number}"))
                 .spawn(move || {
                     for job in rx {
-                        let result = process(job);
+                        let result = process(job, &events);
                         if !events.send(Event::RenderDone(number, Box::new(result))) {
                             break;
                         }
@@ -359,7 +362,7 @@ fn select_loop(
     unsafe { CoUninitialize() };
 }
 
-fn process(job: Work) -> Event {
+fn process(job: Work, events: &WakeSender) -> Event {
     match job {
         Work::Load {
             id,
@@ -367,9 +370,22 @@ fn process(job: Work) -> Event {
             cancel,
             catalog,
             viewer,
+            hydrate,
         } => {
             if !cancel.load(Ordering::Acquire) {
-                let content = inspect(&path, id, &cancel, &catalog, viewer.as_deref());
+                let content = inspect(
+                    &path,
+                    id,
+                    &cancel,
+                    &catalog,
+                    viewer.as_deref(),
+                    hydrate,
+                    |body| {
+                        if !cancel.load(Ordering::Acquire) {
+                            events.send(Event::Progress(id, body));
+                        }
+                    },
+                );
                 if !cancel.load(Ordering::Acquire) {
                     return Event::Content(id, content);
                 }
@@ -396,6 +412,8 @@ fn inspect(
     cancel: &Arc<AtomicBool>,
     catalog: &Catalog,
     viewer: Option<&str>,
+    hydrate: bool,
+    progress: impl Fn(String),
 ) -> Content {
     let title = path
         .file_name()
@@ -414,37 +432,52 @@ fn inspect(
         Err(error) => {
             return Content {
                 title,
-                body: match error.kind() {
-                    io::ErrorKind::NotFound => "This item is no longer available.",
-                    io::ErrorKind::PermissionDenied => "Access to this item was denied.",
-                    _ => "The item could not be read.",
-                }
-                .into(),
+                body: unavailable(&error).into(),
                 ..Content::default()
             };
         }
     };
     let file_stamp = stamp(&metadata);
     let attributes = metadata.file_attributes();
-    if attributes
-        & (FILE_ATTRIBUTE_OFFLINE
-            | FILE_ATTRIBUTE_RECALL_ON_OPEN
-            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-        != 0
-    {
+    let offline = online_only(attributes);
+    if offline && !(hydrate && metadata.is_file()) {
+        let mut body = info::describe(path, &metadata, None);
+        body.push_str(if metadata.is_file() {
+            "\r\n\r\nOnline-only file. Choose Download and preview in More to fetch it."
+        } else {
+            "\r\n\r\nOnline-only folder. Make it available locally in Explorer."
+        });
         return Content {
             title,
-            body: "The item is online-only. Open it to make it available locally.".into(),
+            body,
+            picture: shell_art::load(path, metadata.is_dir(), true),
+            online: metadata.is_file(),
             stamp: Some(file_stamp),
             ..Content::default()
         };
     }
 
+    if offline {
+        progress("Downloading preview data…".into());
+    }
     let (kind, bytes) = if metadata.is_file() {
         let probe_size = metadata.len().min(ProbeLimits::default().max_bytes as u64);
         match read_prefix(path, probe_size, cancel) {
             Ok(bytes) => (ItemKind::File, bytes),
-            Err(_) => (ItemKind::Unknown, Vec::new()),
+            Err(error) => {
+                return Content {
+                    title,
+                    body: format!(
+                        "{}\r\n\r\n{}",
+                        info::describe(path, &metadata, None),
+                        unavailable(&error)
+                    ),
+                    picture: shell_art::load(path, false, true),
+                    online: offline,
+                    stamp: Some(file_stamp),
+                    ..Content::default()
+                };
+            }
         }
     } else if metadata.is_dir() {
         (ItemKind::Directory, Vec::new())
@@ -457,12 +490,72 @@ fn inspect(
         size: Some(metadata.len()),
         prefix: &bytes,
     };
-    let (body, actions) = catalog.render(id, input, viewer, Arc::clone(cancel));
+    let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
+    let mut body = rendered.body;
+    let mut picture = None;
+    if rendered.display != Display::Document && !cancel.load(Ordering::Acquire) {
+        body = info::describe(path, &metadata, None);
+        progress(body.clone());
+        if rendered.display == Display::Thumbnail && metadata.is_file() {
+            picture = design::load(path, metadata.len(), cancel);
+        }
+        if picture.is_none() && !cancel.load(Ordering::Acquire) {
+            picture = shell_art::load(path, metadata.is_dir(), false);
+        }
+        if info::should_scan(path, &metadata)
+            && let Some(scan) = info::scan(path, cancel, |snapshot| {
+                progress(info::describe(path, &metadata, Some(snapshot)));
+            })
+        {
+            body = info::describe(path, &metadata, Some(&scan));
+        }
+        if rendered.display == Display::Thumbnail && !picture.as_ref().is_some_and(|p| p.thumbnail)
+        {
+            body.push_str("\r\n\r\nNo thumbnail available.");
+        }
+    }
     Content {
         title,
         body,
-        actions,
+        actions: rendered.actions,
+        picture,
+        online: false,
         stamp: Some(file_stamp),
+    }
+}
+
+fn online_only(attributes: u32) -> bool {
+    attributes
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
+
+fn unavailable(error: &io::Error) -> &'static str {
+    use windows_sys::Win32::Foundation::{
+        ERROR_BAD_NET_NAME, ERROR_BAD_NETPATH, ERROR_NETNAME_DELETED, ERROR_NOT_CONNECTED,
+        ERROR_NOT_READY,
+    };
+    if matches!(
+        error.raw_os_error().map(|code| code as u32),
+        Some(
+            ERROR_BAD_NETPATH
+                | ERROR_BAD_NET_NAME
+                | ERROR_NETNAME_DELETED
+                | ERROR_NOT_CONNECTED
+                | ERROR_NOT_READY
+        )
+    ) {
+        return "This location is unavailable.";
+    }
+    match error.kind() {
+        io::ErrorKind::NotFound => "This item is no longer available.",
+        io::ErrorKind::PermissionDenied => "Access to this item was denied.",
+        io::ErrorKind::NotConnected
+        | io::ErrorKind::NetworkUnreachable
+        | io::ErrorKind::TimedOut => "This location is unavailable.",
+        _ => "The item could not be read.",
     }
 }
 
@@ -577,6 +670,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disconnected_drives_and_denied_files_have_distinct_outcomes() {
+        use windows_sys::Win32::Foundation::{ERROR_BAD_NETPATH, ERROR_NOT_READY};
+        for code in [ERROR_BAD_NETPATH, ERROR_NOT_READY] {
+            assert_eq!(
+                unavailable(&io::Error::from_raw_os_error(code as i32)),
+                "This location is unavailable."
+            );
+        }
+        assert_eq!(
+            unavailable(&io::ErrorKind::PermissionDenied.into()),
+            "Access to this item was denied."
+        );
+        assert!(!online_only(0));
+        for flag in [
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        ] {
+            assert!(online_only(flag));
+        }
+    }
+
+    #[test]
     fn expired_lanes_are_retired_without_losing_the_queue_or_accepting_late_replies() {
         let (reliable, rx) = mpsc::channel();
         let (input, _keys) = mpsc::sync_channel(2);
@@ -603,6 +719,7 @@ mod tests {
             cancel: cancel.clone(),
             catalog,
             viewer: None,
+            hydrate: false,
         }));
         assert!(workers.render(Work::CheckDirectory(2, PathBuf::from("."))));
         assert!(workers.render(Work::CheckDirectory(3, PathBuf::from("."))));

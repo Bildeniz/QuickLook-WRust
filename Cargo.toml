@@ -7,11 +7,20 @@ rust-version = "1.88"
 license = "Apache-2.0"
 readme = "README.md"
 publish = false
+default-run = "quicklook-wrust"
+
+[[bin]]
+name = "quicklook-thumbnail"
+path = "src/thumbnail_worker.rs"
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 sha2 = "0.10.9"
+png = "0.18.1"
+base64 = "0.22.1"
+zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1.1.11"
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -23,6 +32,7 @@ windows = { version = "0.62.2", features = [
     "Storage",
     "Storage_Streams",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Ole",
@@ -58,6 +68,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",

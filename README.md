@@ -2,7 +2,7 @@
 
 <img src="assets/quicklook-wrust.png" alt="QuickLook-WRust logo" width="128" height="128">
 
-QuickLook-WRust is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text and basic file or folder information.
+QuickLook-WRust is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text, file and folder information, drive capacity and thumbnails.
 
 The project aims to open previews faster and use less memory than QuickLook. The [roadmap](progress.md) tracks the native viewer runtime, upcoming renderers and matched performance comparisons.
 
@@ -26,6 +26,10 @@ The English preview starts with **Always on top** enabled unless your settings s
 
 External viewers are off by default. The [native plugin contract](docs/plugin-protocol.md) describes the registry, digest approvals, settings overrides and isolated worker process. The [example worker](examples/preview_worker.rs) returns a document and a line navigation action. Full image, page and media rendering belongs to the upcoming viewer milestones.
 
+Keep `quicklook-thumbnail.exe` beside `quicklook-wrust.exe` for embedded design thumbnails. This bundled worker decodes known PNG previews in CDR, FIG, KRA, PDN, PIP, PIX, Sketch, XD and XMind containers up to 32 MiB. It returns at most 512 × 512 pixels. Files without a usable preview fall back to the Windows thumbnail cache or a shell icon. Thumbnail actions in **More** include zoom, fit, inversion, copy and PNG export.
+
+Folder summaries count local entries and label partial totals. The scanner skips reparse points and online-only entries. **Download and preview** in **More** allows the cloud provider to fetch an online-only file for that request.
+
 ## Settings and verification
 
 The tray can create and open `%APPDATA%\QuickLook-WRust\settings.json`. Place a `portable.lock` marker next to the binary to use its `UserData` directory. The schema is version 1. Boolean keys include `show_tray`, `topmost`, `focus_on_open`, `close_on_lost_focus`, `close_on_space_hold`, `show_in_taskbar`, `show_transition`, `show_reload`, `auto_reload` and `allowlist_enabled`. Set `theme` to `system`, `light` or `dark`. Extension lists use `extension_allowlist` and `extension_blocklist`. Reload settings from the tray or CLI after editing.
@@ -36,7 +40,7 @@ Run the Rust checks and use PowerShell 7 for the native smoke script.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
-cargo build --release --locked --bin quicklook-wrust --example preview_worker
+cargo build --release --locked --bins --example preview_worker
 pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/quicklook-wrust.exe -Worker ./target/release/examples/preview_worker.exe
 ```
 

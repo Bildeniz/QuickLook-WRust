@@ -1,9 +1,13 @@
 mod control;
+mod design;
+mod image_actions;
+mod info;
 mod keyboard;
 mod preview;
 mod sandbox;
 pub mod selection;
 mod share;
+mod shell_art;
 mod tray;
 mod viewers;
 mod work;
@@ -65,6 +69,7 @@ enum Event {
     CheckExpired(RequestId),
     Selection(u64, io::Result<Option<PathBuf>>),
     Content(RequestId, Content),
+    Progress(RequestId, String),
     FileStamp(RequestId, Option<Stamp>),
     Cancelled(RequestId),
     DirectoryAdmission(u64, bool),
@@ -163,6 +168,7 @@ struct DirectoryRequest {
 struct Flags {
     topmost: bool,
     pinned: bool,
+    hydrate: bool,
 }
 
 struct App {
@@ -416,6 +422,15 @@ impl App {
             }
             Event::Key(event) => self.key(event),
             Event::Selection(id, result) => self.selected(id, result),
+            Event::Progress(request, body) => {
+                if self.controller.accepts(request)
+                    && !self.controller.is_ready(request.window)
+                    && let Some(window) = self.windows.get(&request.window)
+                    && !window.cancel.load(Ordering::Acquire)
+                {
+                    window.ui.set_progress(&body);
+                }
+            }
             Event::Content(request, mut content) => {
                 if self.controller.finish(request)
                     && let Some(window) = self.windows.get_mut(&request.window)
@@ -425,6 +440,7 @@ impl App {
                         content.body = "Empty file".into();
                     }
                     window.ui.set_actions(request, content.actions);
+                    window.ui.set_picture(content.picture, content.online);
                     window.ui.set_content(&content.title, &content.body);
                     let elapsed = window.started.elapsed();
                     self.log("content_committed", Some(request), Some(elapsed));
@@ -478,6 +494,7 @@ impl App {
         let flags = Flags {
             topmost: request.topmost,
             pinned: request.pinned,
+            hydrate: false,
         };
         if matches!(
             request.command,
@@ -742,6 +759,7 @@ impl App {
                     window.checking = false;
                     window.stamp = None;
                     window.ui.set_actions(request, Vec::new());
+                    window.ui.set_picture(None, false);
                     window.ui.set_content(&title, "Loading…");
                     if flags.topmost {
                         window.ui.set_topmost(true);
@@ -795,6 +813,7 @@ impl App {
                     path,
                     cancel,
                     viewer,
+                    hydrate: flags.hydrate,
                     catalog: Arc::clone(&self.catalog),
                 }) {
                     if let Some(window) = self.windows.get(&request.window) {
@@ -844,6 +863,23 @@ impl App {
             }
             PreviewEvent::Pin(id) => {
                 self.pin(id);
+                Ok(())
+            }
+            PreviewEvent::Hydrate(request) => {
+                if self.controller.accepts(request)
+                    && let Some(window) = self.windows.get(&request.window)
+                    && window.ui.is_online_only()
+                {
+                    let change = self.controller.reload(request.window);
+                    self.change(
+                        change,
+                        0,
+                        Flags {
+                            hydrate: true,
+                            ..Default::default()
+                        },
+                    );
+                }
                 Ok(())
             }
             PreviewEvent::Viewer(request, action) => {

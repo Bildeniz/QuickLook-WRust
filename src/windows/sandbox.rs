@@ -84,7 +84,33 @@ const CANCEL_EVENT_ENV: &str = "QUICKLOOK_WRUST_CANCEL_EVENT";
 /// The worker reads one request through EOF and writes one response. It may poll
 /// the wait-only event handle in QUICKLOOK_WRUST_CANCEL_EVENT before doing more work.
 pub fn run(exe: &[u8], input: &[u8], cancel: &AtomicBool) -> io::Result<Vec<u8>> {
-    if exe.is_empty() || exe.len() > MAX_EXECUTABLE_BYTES || input.len() > MAX_PIPE_BYTES {
+    if input.len() > MAX_PIPE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "plugin request too large",
+        ));
+    }
+    run_owned(exe, input.to_owned(), cancel)
+}
+
+/// Only bundled decoders can receive this larger, owned input buffer.
+/// The output limit, job and isolation policy stay identical to plugins.
+pub(super) fn run_thumbnail(
+    exe: &[u8],
+    input: Vec<u8>,
+    cancel: &AtomicBool,
+) -> io::Result<Vec<u8>> {
+    if input.len() > crate::thumbnail::INPUT_LIMIT + 16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "thumbnail request too large",
+        ));
+    }
+    run_owned(exe, input, cancel)
+}
+
+fn run_owned(exe: &[u8], input: Vec<u8>, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+    if exe.is_empty() || exe.len() > MAX_EXECUTABLE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "worker input exceeds its limit",
@@ -117,7 +143,6 @@ pub fn run(exe: &[u8], input: &[u8], cancel: &AtomicBool) -> io::Result<Vec<u8>>
 
     let (write_tx, write_rx) = mpsc::channel();
     let (read_tx, read_rx) = mpsc::channel();
-    let input = input.to_vec();
     let writer = thread::Builder::new()
         .name("quicklook-worker-stdin".into())
         .spawn(move || {

@@ -269,6 +269,14 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 
 Record every code change that alters host behavior here, with the cause and the verification used.
 
+### 2026-12-14 — P4-01 file information and thumbnails
+
+The previous fallback exposed a byte count or a folder label. `builtin.info` now presents the item name, kind, modification time and size, or drive capacity. A content worker reports recursive directory counts and partial totals with cancellation and bounds. The UI rejects progress from replaced or cancelled requests. Offline file data requires an explicit, generation-bound request. The default path avoids automatic downloads.
+
+`builtin.thumbnail` uses a separate bundled executable for untrusted design previews. Its private input limit is 32 MiB. The public plugin protocol retains its 2 MiB batch limit. The host validates the returned dimensions and length before painting. A missing or failed decoder leaves the Windows thumbnail cache, shell icon and text summary available. Only the UI owner handles zoom, inversion, clipboard access and the save dialog. PNG writing uses a single background export slot.
+
+The automated checks cover nested totals, limits, cancellations, skipped files, disconnected and denied error mappings, shell images, supported embedded PNG layouts, invalid inputs, pixel conversion and PNG export. Windows smoke checks inspect text and rendered pixels, including color inversion. See [P4-01 evidence](progress.md#p4-01-verification) for the tested scope.
+
 ### 2026-12-14 — P3 native viewers and worker isolation
 
 | Reason | Host behavior | Verification |

@@ -152,7 +152,7 @@ Use the pinned eligibility and UI behavior in [agents.md](agents.md) when constr
 
 | Task | Reference family | Planned implementation and pass condition |
 |---|---|---|
-| ☐ P4-01 | Host file and folder information fallback, plus ThumbnailViewer | Render filesystem metadata, a shell icon and available thumbnail. Define count/size work, progress and cancellation for folders according to the baseline. Pass with empty files, folders, missing or broken thumbnail providers, disconnected paths, unsupported files and permission-denied folders, with deterministic fallback and opt-in hydration. |
+| ☑ P4-01 | Host file and folder information fallback, plus ThumbnailViewer | Render filesystem metadata, a shell icon and available thumbnail. Define count/size work, progress and cancellation for folders according to the baseline. Pass with empty files, folders, missing or broken thumbnail providers, disconnected paths, unsupported files and permission-denied folders, with deterministic fallback and opt-in hydration. |
 | ☐ P4-02 | TextViewer | Detect encoding and text eligibility from bounded samples, support generated and extensionless text, stream or virtualize long buffers, add syntax highlighting and the baseline's controls, and load compatible user settings through the migration path. Pass with BOM/no-BOM Unicode, legacy encodings observed upstream, very long lines, mixed line endings, text mistaken for binary and baseline text/binary routing. |
 | ☐ P4-03 | ImageViewer | Ship basic decoding first, then animation, large/animated/specialized formats, metadata/orientation, vector handling, fit/zoom/pan and clipboard behavior as verified. Choose tested dependency paths per codec and architecture. Pass with transparent, multi-frame, rotated, high-resolution, representative RAW and actual configured image formats. Cap decoded pixels, frame counts and metadata sizes. |
 | ☐ P4-04 | ArchiveViewer | Read member metadata and render a virtualized hierarchy, including verified nested and compound formats. Support observed password/multi-volume information states through fixture-bounded operations. Pass with quoted and Unicode names, duplicate paths, supported compression types, truncated/wrong-password archives, very large listings and bounded directory traversal. |
@@ -162,6 +162,19 @@ Use the pinned eligibility and UI behavior in [agents.md](agents.md) when constr
 | ☐ P4-08 | VideoViewer and MediaInfoViewer | Separate playback and read-only inspection. Verify track and codec capabilities per dependency and target, then implement play/pause, seek, volume, cover/metadata and other observed controls. Pass with playable audio/video examples, tracks/subtitles confirmed by reference, bad streams, unsupported codecs, a metadata-only case and interruption on close, selection change or output device change. |
 
 Dependencies are P2 core rendering and P3-01 to P3-03. Advanced formats use P3-05 if the parser or renderer requires worker separation. Finish the accepted features for each declared format before marking the viewer complete.
+
+### P4-01 verification
+
+Windows 11 build 26300, MSVC x64, unpackaged build, 2026-12-14. Formatting, Clippy with warnings denied and 65 default Rust tests passed. The separate standard-user isolation test passed. The [native smoke](scripts/native-smoke.ps1) verified an empty file, binary metadata, a missing file, recursive totals, an invalid design container and recovery. It observed the rendered center pixel of the generated FIG thumbnail change from red to cyan after inversion. Release window captures confirmed the dark-theme summary layout.
+
+| Area | Behavior and limits |
+|---|---|
+| [Folder and drive information](src/windows/info.rs) | Progress updates at most once per 150 ms. The scanner skips reparse points and offline entries, reports incomplete totals and checks cancellation between operations. Budgets are 100,000 entries, 32 levels and three seconds. Root volumes use capacity queries. |
+| [Shell artwork](src/windows/shell_art.rs) | Cached thumbnails take priority over file-type or stock icons. Offline items use stock icons until an explicit request. File bytes are never sent to an external plugin just to identify a thumbnail. |
+| [Bundled worker](src/windows/embedded.rs) | Synthetic cases cover the nine reference extensions, alpha, resizing, missing members, malformed input and byte limits. Eligible PNG previews use a 32 MiB source cap, 12 MiB embedded PNG cap, 16,777,216 source pixels and a 512-pixel output edge. Unsupported layouts, including ZIP64 and encrypted members, use the shell fallback. |
+| [Image controls](src/windows/image_actions.rs) | Tests cover pixel conversion, PNG round trips and preservation of an existing destination on encoding failure. Zoom, fit, inversion, clipboard copy and save apply to the displayed thumbnail. |
+
+Permission errors, disconnected locations and online-only attributes were exercised with synthetic cases. Live cloud providers, disconnected network shares, real vendor files across format versions and interactive clipboard/save dialogs remain outside the automated evidence.
 
 ## P5 — Complete specialized bundled viewers
 
