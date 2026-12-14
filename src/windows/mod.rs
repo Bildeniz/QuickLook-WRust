@@ -1,9 +1,11 @@
 mod control;
 mod keyboard;
 mod preview;
+mod sandbox;
 pub mod selection;
 mod share;
 mod tray;
+mod viewers;
 mod work;
 
 use preview::{PreviewEvent, PreviewOptions, PreviewWindow};
@@ -11,6 +13,7 @@ use quicklook_wrust::{
     controller::{Change, Controller, OpenMode, RequestId, WindowId},
     input::{Action, KeyEvent, Keyboard},
     protocol::{Command, Outcome, Request},
+    sdk::{Action as ViewerAction, ActionReply, ActionStatus, NavigationTarget},
     settings::{Settings, data_directory},
 };
 use std::{
@@ -28,6 +31,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use viewers::Catalog;
 use windows_sys::Win32::{
     Foundation::{HANDLE, HWND},
     System::{
@@ -57,6 +61,8 @@ const CANCELLED: u8 = 2;
 
 enum Event {
     Key(KeyEvent),
+    RenderDone(u64, Box<Event>),
+    CheckExpired(RequestId),
     Selection(u64, io::Result<Option<PathBuf>>),
     Content(RequestId, Content),
     FileStamp(RequestId, Option<Stamp>),
@@ -163,6 +169,7 @@ struct App {
     controller: Controller,
     tray: tray::Tray,
     workers: Workers,
+    catalog: Arc<Catalog>,
     keyboard: Keyboard,
     settings: Settings,
     settings_path: PathBuf,
@@ -274,6 +281,7 @@ pub fn run() -> io::Result<()> {
         controller: Controller::default(),
         tray,
         workers: Workers::start(events.clone())?,
+        catalog: Arc::new(Catalog::new(&settings, &directory)),
         keyboard: Keyboard::default(),
         settings,
         settings_path,
@@ -392,6 +400,20 @@ impl Drop for UiApartment {
 impl App {
     fn event(&mut self, event: Event) {
         match event {
+            Event::RenderDone(worker, result) => {
+                if self.workers.completed(worker) {
+                    self.event(*result);
+                }
+                self.tray
+                    .watch_active(!self.windows.is_empty() || self.workers.busy());
+            }
+            Event::CheckExpired(request) => {
+                if let Some(window) = self.windows.get_mut(&request.window)
+                    && window.request == request
+                {
+                    window.checking = false;
+                }
+            }
             Event::Key(event) => self.key(event),
             Event::Selection(id, result) => self.selected(id, result),
             Event::Content(request, mut content) => {
@@ -402,6 +424,7 @@ impl App {
                     if content.body.is_empty() {
                         content.body = "Empty file".into();
                     }
+                    window.ui.set_actions(request, content.actions);
                     window.ui.set_content(&content.title, &content.body);
                     let elapsed = window.started.elapsed();
                     self.log("content_committed", Some(request), Some(elapsed));
@@ -663,6 +686,7 @@ impl App {
             self.directory_id += 1;
             let id = self.directory_id;
             if self.workers.render(Work::CheckDirectory(id, path.clone())) {
+                self.tray.watch_active(true);
                 self.directory_request = Some(DirectoryRequest {
                     id,
                     path: path.clone(),
@@ -681,6 +705,16 @@ impl App {
     }
 
     fn change(&mut self, change: Change, origin: isize, flags: Flags) -> Outcome {
+        self.apply_route(change, origin, flags, None)
+    }
+
+    fn apply_route(
+        &mut self,
+        change: Change,
+        origin: isize,
+        flags: Flags,
+        viewer: Option<String>,
+    ) -> Outcome {
         match change {
             Change::None => Outcome::NoChange,
             Change::Close(id) => {
@@ -688,7 +722,8 @@ impl App {
                     self.log("close_acknowledged", Some(window.request), None);
                     drop(window);
                 }
-                self.tray.watch_active(!self.windows.is_empty());
+                self.tray
+                    .watch_active(!self.windows.is_empty() || self.workers.busy());
                 Outcome::Applied
             }
             Change::Load { request, path } => {
@@ -706,6 +741,7 @@ impl App {
                     window.started = started;
                     window.checking = false;
                     window.stamp = None;
+                    window.ui.set_actions(request, Vec::new());
                     window.ui.set_content(&title, "Loading…");
                     if flags.topmost {
                         window.ui.set_topmost(true);
@@ -730,6 +766,7 @@ impl App {
                         self.controller.close(request.window);
                         return Outcome::Rejected;
                     };
+                    ui.set_actions(request, Vec::new());
                     ui.set_content(&title, "Loading…");
                     self.windows.insert(
                         request.window,
@@ -753,7 +790,13 @@ impl App {
                 }
                 self.log("preview_visible", Some(request), Some(started.elapsed()));
                 self.tray.watch_active(true);
-                if !self.workers.render(Work::Load(request, path, cancel)) {
+                if !self.workers.render(Work::Load {
+                    id: request,
+                    path,
+                    cancel,
+                    viewer,
+                    catalog: Arc::clone(&self.catalog),
+                }) {
                     if let Some(window) = self.windows.get(&request.window) {
                         window.ui.set_content(
                             "Preview unavailable",
@@ -768,6 +811,9 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.workers.check_deadlines(Instant::now());
+        self.tray
+            .watch_active(!self.windows.is_empty() || self.workers.busy());
         if self.controller.active().is_some() {
             self.select(foreground(), OpenMode::Switch, Flags::default(), true);
         }
@@ -776,6 +822,7 @@ impl App {
         }
         for (&id, window) in &mut self.windows {
             if !window.checking
+                && !window.cancel.load(Ordering::Acquire)
                 && self.controller.is_ready(id)
                 && let Some(path) = self.controller.path(id)
                 && !is_virtual(path)
@@ -799,12 +846,14 @@ impl App {
                 self.pin(id);
                 Ok(())
             }
-            PreviewEvent::Reload(id) => {
-                self.reload(id);
-                Ok(())
-            }
-            PreviewEvent::Open(id) => {
-                self.open_target(id);
+            PreviewEvent::Viewer(request, action) => {
+                let reply = self.viewer_action(request, action);
+                let event = match reply.status {
+                    ActionStatus::Applied => "viewer_action_applied",
+                    ActionStatus::Stale => "viewer_action_stale",
+                    ActionStatus::Unavailable => "viewer_action_unavailable",
+                };
+                self.log(event, Some(reply.request), None);
                 Ok(())
             }
             PreviewEvent::Fullscreen(id) => {
@@ -813,9 +862,11 @@ impl App {
                 }
                 Ok(())
             }
-            PreviewEvent::OpenWith(id) => self.with_target(id, open_with),
-            PreviewEvent::CopyPath(id) => self.with_target(id, copy_path),
-            PreviewEvent::Share(id) => {
+            PreviewEvent::Share(request) => {
+                if !self.controller.accepts(request) {
+                    return;
+                }
+                let id = request.window;
                 if let (Some(path), Some(window)) =
                     (self.controller.path(id), self.windows.get_mut(&id))
                 {
@@ -828,6 +879,46 @@ impl App {
         };
         if result.is_err() {
             self.log("system_action_unavailable", None, None);
+        }
+    }
+
+    fn viewer_action(&mut self, request: RequestId, action: ViewerAction) -> ActionReply {
+        let status = if !self.controller.accepts(request) {
+            ActionStatus::Stale
+        } else if self.perform_action(request.window, &action) {
+            ActionStatus::Applied
+        } else {
+            ActionStatus::Unavailable
+        };
+        ActionReply {
+            request,
+            action,
+            status,
+        }
+    }
+
+    fn perform_action(&mut self, id: WindowId, action: &ViewerAction) -> bool {
+        match action {
+            ViewerAction::Open => self.open_target(id) == Outcome::Applied,
+            ViewerAction::OpenWith => self.with_target(id, open_with).is_ok(),
+            ViewerAction::CopyPath => self.with_target(id, copy_path).is_ok(),
+            ViewerAction::Reload => self.reload(id) == Outcome::Applied,
+            ViewerAction::Reopen { viewer } => {
+                if self.controller.active() == Some(id) {
+                    self.selection = None;
+                    self.directory_request = None;
+                }
+                let change = self.controller.reload(id);
+                self.apply_route(change, 0, Flags::default(), Some(viewer.clone()))
+                    == Outcome::Applied
+            }
+            ViewerAction::Navigate {
+                target: NavigationTarget::Line { number },
+            } => self
+                .windows
+                .get(&id)
+                .is_some_and(|window| window.ui.go_to_line(*number)),
+            ViewerAction::Navigate { .. } => false,
         }
     }
 
@@ -880,8 +971,10 @@ impl App {
     }
 
     fn reload(&mut self, id: WindowId) -> Outcome {
-        self.selection = None;
-        self.directory_request = None;
+        if self.controller.active() == Some(id) {
+            self.selection = None;
+            self.directory_request = None;
+        }
         let change = self.controller.reload(id);
         self.change(change, 0, Flags::default())
     }
@@ -974,6 +1067,9 @@ impl App {
     fn reload_settings(&mut self) -> Outcome {
         match Settings::read(&self.settings_path) {
             Ok(settings) => {
+                if let Some(directory) = self.settings_path.parent() {
+                    self.catalog = Arc::new(Catalog::new(&settings, directory));
+                }
                 self.settings = settings;
                 self.tray.show_icon(self.settings.show_tray);
                 self.directory_request = None;

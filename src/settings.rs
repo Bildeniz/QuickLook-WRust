@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -37,6 +38,9 @@ pub struct Settings {
     pub extension_allowlist: Vec<String>,
     pub extension_blocklist: Vec<String>,
     pub allowlist_enabled: bool,
+    pub viewers: BTreeMap<String, crate::viewer::ViewerOverride>,
+    /// Approval pins the entire package manifest, including the binary digests.
+    pub trusted_manifests: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -44,7 +48,7 @@ impl Default for Settings {
         Self {
             schema_version: VERSION,
             show_tray: true,
-            topmost: false,
+            topmost: true,
             focus_on_open: false,
             close_on_lost_focus: false,
             close_on_space_hold: true,
@@ -56,6 +60,8 @@ impl Default for Settings {
             extension_allowlist: Vec::new(),
             extension_blocklist: vec!["insv".into()],
             allowlist_enabled: false,
+            viewers: BTreeMap::new(),
+            trusted_manifests: BTreeMap::new(),
         }
     }
 }
@@ -81,6 +87,12 @@ impl Settings {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unsupported settings schema",
+            ));
+        }
+        if settings.viewers.len() > 64 || settings.trusted_manifests.len() > 32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many viewer entries",
             ));
         }
         settings.extension_allowlist = normalized(&settings.extension_allowlist);
@@ -186,6 +198,16 @@ pub fn data_directory() -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_settings_keep_topmost_overrides_and_require_plugin_opt_in() {
+        let defaults: Settings = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
+        assert!(defaults.topmost);
+        assert!(defaults.trusted_manifests.is_empty());
+        assert!(defaults.viewers.is_empty());
+        let saved: Settings = serde_json::from_str(r#"{"topmost":false}"#).unwrap();
+        assert!(!saved.topmost);
+    }
 
     #[test]
     fn normalizes_and_deduplicates_extensions() {

@@ -4,7 +4,7 @@
 
 QuickLook-WRust is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text and basic file or folder information.
 
-The project aims to open previews faster and use less memory than QuickLook. The [roadmap](progress.md) tracks the planned viewers, Rust plugin SDK and matched performance comparisons.
+The project aims to open previews faster and use less memory than QuickLook. The [roadmap](progress.md) tracks the native viewer runtime, upcoming renderers and matched performance comparisons.
 
 ## Build and run
 
@@ -20,6 +20,12 @@ In Explorer, select a file and press Space. Use the tray menu to choose a file, 
 
 A second invocation sends its command to the current per-user Windows session. The public controls are `--toggle`, `--invoke`, `--switch`, `--close`, `--reload`, `--fullscreen`, `--open`, `--forget`, `--settings`, `--reload-settings` and `--quit`. Pass a path as the first argument with optional `--top` or `--pin` to request a combined preview action.
 
+## Viewers and native plugins
+
+The English preview starts with **Always on top** enabled unless your settings specify `"topmost": false`. **Pin** keeps the current file in its own window. **More** offers other enabled viewers for the current file. Choosing **Reopen as File information** or **Reopen as Text** affects only that preview. F5 restores automatic viewer selection.
+
+External viewers are off by default. The [native plugin contract](docs/plugin-protocol.md) describes the registry, digest approvals, settings overrides and isolated worker process. The [example worker](examples/preview_worker.rs) returns a document and a line navigation action. Full image, page and media rendering belongs to the upcoming viewer milestones.
+
 ## Settings and verification
 
 The tray can create and open `%APPDATA%\QuickLook-WRust\settings.json`. Place a `portable.lock` marker next to the binary to use its `UserData` directory. The schema is version 1. Boolean keys include `show_tray`, `topmost`, `focus_on_open`, `close_on_lost_focus`, `close_on_space_hold`, `show_in_taskbar`, `show_transition`, `show_reload`, `auto_reload` and `allowlist_enabled`. Set `theme` to `system`, `light` or `dark`. Extension lists use `extension_allowlist` and `extension_blocklist`. Reload settings from the tray or CLI after editing.
@@ -30,7 +36,8 @@ Run the Rust checks and use PowerShell 7 for the native smoke script.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
-pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/quicklook-wrust.exe
+cargo build --release --locked --bin quicklook-wrust --example preview_worker
+pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/quicklook-wrust.exe -Worker ./target/release/examples/preview_worker.exe
 ```
 
 The native smoke script uses a unique data directory and generated files. It checks resident commands, Unicode input paths, generation changes, fullscreen round trips, closure and shutdown without restarting an installed QuickLook. It collects application-level timing and private memory samples. Enable opt-in JSONL timing for local diagnostics by setting `QUICKLOOK_WRUST_TRACE=1` before starting the resident process. The [reference replay guide](scripts/reference-smoke.md) explains how to collect comparable upstream data in a separate test session.

@@ -1,4 +1,6 @@
-use std::cell::Cell;
+use super::viewers::MenuAction;
+use quicklook_wrust::{controller::RequestId, sdk::Action};
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -26,8 +28,8 @@ use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_ENDELLIPSIS,
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETMARGINS, ODS_FOCUS, ODS_HOTLIGHT, ODS_NOFOCUSRECT, ODS_SELECTED,
-    ODT_BUTTON,
+    DRAWITEMSTRUCT, EM_LINEINDEX, EM_SCROLLCARET, EM_SETMARGINS, EM_SETSEL, ODS_FOCUS,
+    ODS_HOTLIGHT, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_BUTTON,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_TAB};
@@ -92,19 +94,17 @@ const TOPMOST: usize = 8;
 const MAXIMIZE: usize = 9;
 const FULLSCREEN: usize = 10;
 const CLOSE: usize = 11;
+const FIRST_VIEWER_ACTION: usize = 100;
 const CHECK_FOCUS: u32 = WM_APP + 21;
 
 pub type WindowId = u64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewEvent {
     Close(WindowId),
-    Reload(WindowId),
     Pin(WindowId),
-    Open(WindowId),
-    OpenWith(WindowId),
-    CopyPath(WindowId),
-    Share(WindowId),
+    Viewer(RequestId, Action),
+    Share(RequestId),
     Fullscreen(WindowId),
     Closed(WindowId),
 }
@@ -123,7 +123,7 @@ pub struct PreviewOptions {
 impl Default for PreviewOptions {
     fn default() -> Self {
         Self {
-            topmost: false,
+            topmost: true,
             focus_on_open: false,
             show_in_taskbar: false,
             close_on_lost_focus: false,
@@ -158,6 +158,8 @@ struct RestoreWindow {
 
 struct WindowState {
     id: WindowId,
+    request: Cell<RequestId>,
+    actions: RefCell<Vec<MenuAction>>,
     thread_id: u32,
     sink: Sender<PreviewEvent>,
     options: Cell<PreviewOptions>,
@@ -196,6 +198,11 @@ impl PreviewWindow {
         let dpi = unsafe { dpi_for_window(origin as HWND) };
         let state = Rc::new(WindowState {
             id,
+            request: Cell::new(RequestId {
+                window: id,
+                generation: 0,
+            }),
+            actions: RefCell::default(),
             // SAFETY: the owner of the preview is the calling thread.
             thread_id: unsafe { GetCurrentThreadId() },
             sink,
@@ -299,6 +306,29 @@ impl PreviewWindow {
                 }
             }
         }
+    }
+
+    pub fn set_actions(&self, request: RequestId, actions: Vec<MenuAction>) {
+        debug_assert_eq!(self.state.id, request.window);
+        self.state.request.set(request);
+        self.state.actions.replace(actions);
+    }
+
+    pub fn go_to_line(&self, number: u32) -> bool {
+        let Some(index) = number.checked_sub(1) else {
+            return false;
+        };
+        let content = self.state.controls.get().content;
+        // SAFETY: the control is owned by this thread. An invalid line returns -1.
+        unsafe {
+            let start = SendMessageW(content, EM_LINEINDEX, index as usize, 0);
+            if start >= 0 {
+                SendMessageW(content, EM_SETSEL, start as usize, start);
+                SendMessageW(content, EM_SCROLLCARET, 0, 0);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn set_content(&self, title: &str, text: &str) {
@@ -656,8 +686,11 @@ unsafe extern "system" fn window_proc(
             WM_COMMAND if lparam != 0 && wparam >> 16 == BN_CLICKED as usize => {
                 let command = wparam & 0xffff;
                 if command == MORE {
+                    let request = state.request.get();
                     let choice = more_menu(hwnd, state);
-                    run_command(hwnd, state, choice);
+                    if state.request.get() == request {
+                        run_command(hwnd, state, choice);
+                    }
                 } else {
                     run_command(hwnd, state, command);
                 }
@@ -678,13 +711,20 @@ fn emit(state: &WindowState, event: impl FnOnce(WindowId) -> PreviewEvent) {
 }
 
 unsafe fn run_command(hwnd: HWND, state: &WindowState, command: usize) {
+    let request = state.request.get();
+    let dispatch = |action| emit(state, |_| PreviewEvent::Viewer(request, action));
     match command {
-        OPEN => emit(state, PreviewEvent::Open),
+        OPEN => dispatch(Action::Open),
         PIN => emit(state, PreviewEvent::Pin),
-        OPEN_WITH => emit(state, PreviewEvent::OpenWith),
-        COPY_PATH => emit(state, PreviewEvent::CopyPath),
-        SHARE => emit(state, PreviewEvent::Share),
-        RELOAD => emit(state, PreviewEvent::Reload),
+        OPEN_WITH => dispatch(Action::OpenWith),
+        COPY_PATH => dispatch(Action::CopyPath),
+        SHARE => emit(state, |_| PreviewEvent::Share(request)),
+        RELOAD => dispatch(Action::Reload),
+        FIRST_VIEWER_ACTION.. => {
+            if let Some(entry) = state.actions.borrow().get(command - FIRST_VIEWER_ACTION) {
+                dispatch(entry.action.clone());
+            }
+        }
         FULLSCREEN => emit(state, PreviewEvent::Fullscreen),
         CLOSE => emit(state, PreviewEvent::Close),
         TOPMOST => {
@@ -738,15 +778,27 @@ unsafe fn more_menu(hwnd: HWND, state: &WindowState) -> usize {
         }
 
         let labels = state.labels;
-        let append = |flags, command, text| {
+        let append = |flags, command, text: &str| {
             let label = wide(text, false);
             AppendMenuW(menu, flags | MF_STRING, command, label.as_ptr());
         };
         append(0, OPEN_WITH, labels.open_with);
         append(0, COPY_PATH, labels.copy_path);
         append(0, SHARE, labels.share);
-        if state.options.get().show_reload {
+        let show_reload = state.options.get().show_reload;
+        if show_reload {
             append(0, RELOAD, labels.reload);
+        }
+        let mut first = true;
+        for (index, entry) in state.actions.borrow().iter().enumerate() {
+            if show_reload && entry.action == Action::Reload {
+                continue;
+            }
+            if first {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                first = false;
+            }
+            append(0, FIRST_VIEWER_ACTION + index, &entry.label);
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         let checked = if state.topmost.get() {
@@ -1296,6 +1348,58 @@ fn wide(text: &str, multiline: bool) -> Vec<u16> {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn commands_follow_their_originating_window_and_generation() {
+        let (sink, events) = channel();
+        let first = PreviewWindow::create(0, 1, sink.clone(), PreviewOptions::default()).unwrap();
+        let second = PreviewWindow::create(0, 2, sink, PreviewOptions::default()).unwrap();
+        let pinned = RequestId {
+            window: 1,
+            generation: 3,
+        };
+        let active = RequestId {
+            window: 2,
+            generation: 1,
+        };
+        let action = Action::Reopen {
+            viewer: "builtin.info".into(),
+        };
+        first.set_actions(
+            pinned,
+            vec![MenuAction {
+                label: "Reopen as File information".into(),
+                action: action.clone(),
+            }],
+        );
+        first.set_pinned(true);
+        second.set_actions(active, vec![]);
+        // SAFETY: both live windows were created on the test thread.
+        unsafe {
+            run_command(first.state.hwnd.get(), &first.state, FIRST_VIEWER_ACTION);
+            run_command(second.state.hwnd.get(), &second.state, COPY_PATH);
+            run_command(first.state.hwnd.get(), &first.state, OPEN_WITH);
+        }
+        first.set_actions(
+            RequestId {
+                generation: 4,
+                ..pinned
+            },
+            vec![],
+        );
+        assert_eq!(events.try_recv(), Ok(PreviewEvent::Viewer(pinned, action)));
+        assert_eq!(
+            events.try_recv(),
+            Ok(PreviewEvent::Viewer(active, Action::CopyPath))
+        );
+        assert_eq!(
+            events.try_recv(),
+            Ok(PreviewEvent::Viewer(pinned, Action::OpenWith))
+        );
+        // SAFETY: a stale menu index no longer has a corresponding action.
+        unsafe { run_command(first.state.hwnd.get(), &first.state, FIRST_VIEWER_ACTION) };
+        assert!(events.try_recv().is_err());
+    }
 
     #[test]
     fn content_edit_accepts_the_full_bounded_preview() {

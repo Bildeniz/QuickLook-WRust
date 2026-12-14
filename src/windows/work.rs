@@ -1,13 +1,18 @@
-use super::{Event, WakeSender, selection};
+use super::{
+    Event, WakeSender, selection,
+    viewers::{Catalog, MenuAction},
+};
 use quicklook_wrust::controller::RequestId;
+use quicklook_wrust::viewer::{ItemKind, ProbeLimits, ViewerInput};
 use std::{
+    collections::VecDeque,
     fs::{self, File, Metadata},
     io::{self, Read},
     os::windows::fs::MetadataExt,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -21,6 +26,7 @@ use windows_sys::Win32::{
     System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     },
+    System::IO::CancelSynchronousIo,
     System::Threading::{CreateEventW, INFINITE, SetEvent},
     UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
@@ -28,7 +34,7 @@ use windows_sys::Win32::{
     },
 };
 
-const MAX_TEXT: u64 = 256 * 1024;
+pub(super) const MAX_TEXT: u64 = 256 * 1024;
 const MAX_WORD: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,15 +45,22 @@ pub struct Stamp {
     attributes: u32,
 }
 
-#[derive(Debug)]
+#[derive(Default)]
 pub struct Content {
     pub title: String,
     pub body: String,
     pub stamp: Option<Stamp>,
+    pub actions: Vec<MenuAction>,
 }
 
 pub enum Work {
-    Load(RequestId, PathBuf, Arc<AtomicBool>),
+    Load {
+        id: RequestId,
+        path: PathBuf,
+        cancel: Arc<AtomicBool>,
+        catalog: Arc<Catalog>,
+        viewer: Option<String>,
+    },
     Check(RequestId, PathBuf, Arc<AtomicBool>),
     CheckDirectory(u64, PathBuf),
 }
@@ -55,14 +68,66 @@ pub enum Work {
 pub struct Workers {
     select: Option<SyncSender<(u64, selection::ShellOrigin)>>,
     select_event: Arc<OwnedHandle>,
-    render: Option<SyncSender<Work>>,
-    threads: Vec<JoinHandle<()>>,
+    selector: Option<JoinHandle<()>>,
+    events: WakeSender,
+    queue: VecDeque<Work>,
+    next_worker: u64,
+    renderers: Vec<Renderer>,
+    retiring: Vec<JoinHandle<()>>,
+}
+
+const RENDERERS: usize = 2;
+const QUEUE_CAPACITY: usize = 32;
+const JOB_LIMIT: Duration = Duration::from_secs(8);
+
+// Each lane has at most one assigned request. The UI owns the waiting queue,
+// so retiring a lane cannot lose requests or deliver a late completion.
+struct Renderer {
+    number: u64,
+    sender: SyncSender<Work>,
+    thread: JoinHandle<()>,
+    active: Option<(Instant, Pending)>,
+}
+
+enum Pending {
+    Load(RequestId, Arc<AtomicBool>),
+    Check(RequestId),
+    Directory(u64),
+}
+
+impl Work {
+    fn pending(&self) -> Pending {
+        match self {
+            Self::Load { id, cancel, .. } => Pending::Load(*id, Arc::clone(cancel)),
+            Self::Check(id, ..) => Pending::Check(*id),
+            Self::CheckDirectory(id, _) => Pending::Directory(*id),
+        }
+    }
+}
+
+impl Pending {
+    fn expire(self) -> Event {
+        match self {
+            Self::Load(id, cancel) => {
+                cancel.store(true, Ordering::Release);
+                Event::Content(
+                    id,
+                    Content {
+                        title: "Preview unavailable".into(),
+                        body: "The preview timed out. Press F5 to retry.".into(),
+                        ..Content::default()
+                    },
+                )
+            }
+            Self::Check(id) => Event::CheckExpired(id),
+            Self::Directory(id) => Event::DirectoryAdmission(id, false),
+        }
+    }
 }
 
 impl Workers {
     pub fn start(events: WakeSender) -> io::Result<Self> {
         let (select, select_rx) = mpsc::sync_channel(8);
-        let (render, render_rx) = mpsc::sync_channel(32);
         // SAFETY: creates a private auto-reset event owned by this process.
         let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
         if event.is_null() {
@@ -75,23 +140,49 @@ impl Workers {
         let selector = thread::Builder::new()
             .name("quicklook-shell-sta".into())
             .spawn(move || select_loop(select_rx, ready_event, selection_events))?;
-        let render_rx = Arc::new(Mutex::new(render_rx));
         let mut workers = Self {
             select: Some(select),
             select_event,
-            render: Some(render),
-            threads: vec![selector],
+            selector: Some(selector),
+            events,
+            queue: VecDeque::new(),
+            next_worker: 0,
+            renderers: Vec::new(),
+            retiring: Vec::new(),
         };
-        for index in 0..2 {
-            let queue = Arc::clone(&render_rx);
-            let renderer_events = events.clone();
-            workers.threads.push(
-                thread::Builder::new()
-                    .name(format!("quicklook-content-{index}"))
-                    .spawn(move || render_loop(&queue, renderer_events))?,
-            );
-        }
+        workers.replenish()?;
         Ok(workers)
+    }
+
+    fn replenish(&mut self) -> io::Result<()> {
+        self.retiring.retain(|thread| !thread.is_finished());
+        // A driver may ignore cancellation. Limit the number of such threads
+        // even if every replacement encounters the same inaccessible volume.
+        while self.renderers.len() < RENDERERS
+            && self.renderers.len() + self.retiring.len() < RENDERERS * 2
+        {
+            let (sender, rx) = mpsc::sync_channel(1);
+            let events = self.events.clone();
+            self.next_worker += 1;
+            let number = self.next_worker;
+            let thread = thread::Builder::new()
+                .name(format!("quicklook-content-{number}"))
+                .spawn(move || {
+                    for job in rx {
+                        let result = process(job);
+                        if !events.send(Event::RenderDone(number, Box::new(result))) {
+                            break;
+                        }
+                    }
+                })?;
+            self.renderers.push(Renderer {
+                number,
+                sender,
+                thread,
+                active: None,
+            });
+        }
+        Ok(())
     }
 
     pub fn select(&self, id: u64, origin: selection::ShellOrigin) -> bool {
@@ -107,10 +198,78 @@ impl Workers {
         }
     }
 
-    pub fn render(&self, job: Work) -> bool {
-        self.render
-            .as_ref()
-            .is_some_and(|queue| queue.try_send(job).is_ok())
+    pub fn render(&mut self, job: Work) -> bool {
+        if self.renderers.is_empty() {
+            let _ = self.replenish();
+        }
+        if self.queue.len() >= QUEUE_CAPACITY || self.renderers.is_empty() {
+            return false;
+        }
+        self.queue.push_back(job);
+        self.dispatch();
+        true
+    }
+
+    fn dispatch(&mut self) {
+        for worker in &mut self.renderers {
+            if worker.active.is_some() {
+                continue;
+            }
+            let Some(job) = self.queue.pop_front() else {
+                break;
+            };
+            let pending = job.pending();
+            if worker.sender.try_send(job).is_ok() {
+                worker.active = Some((Instant::now(), pending));
+            } else {
+                self.events.send(pending.expire());
+            }
+        }
+    }
+
+    pub fn completed(&mut self, number: u64) -> bool {
+        let Some(worker) = self
+            .renderers
+            .iter_mut()
+            .find(|worker| worker.number == number)
+        else {
+            return false;
+        };
+        worker.active.take();
+        self.dispatch();
+        true
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.queue.is_empty() || self.renderers.iter().any(|worker| worker.active.is_some())
+    }
+
+    pub fn check_deadlines(&mut self, now: Instant) {
+        for index in (0..self.renderers.len()).rev() {
+            let worker = &self.renderers[index];
+            if !worker.thread.is_finished()
+                && worker
+                    .active
+                    .as_ref()
+                    .is_none_or(|(start, _)| now.saturating_duration_since(*start) < JOB_LIMIT)
+            {
+                continue;
+            }
+            let worker = self.renderers.swap_remove(index);
+            if let Some((_, pending)) = worker.active {
+                self.events.send(pending.expire());
+                // SAFETY: the owned handle identifies only this retired worker.
+                unsafe { CancelSynchronousIo(worker.thread.as_raw_handle()) };
+            }
+            self.retiring.push(worker.thread);
+        }
+        let _ = self.replenish();
+        if self.renderers.is_empty() {
+            for job in self.queue.drain(..) {
+                self.events.send(job.pending().expire());
+            }
+        }
+        self.dispatch();
     }
 }
 
@@ -119,12 +278,22 @@ impl Drop for Workers {
         self.select.take();
         // SAFETY: wake the selector so it can observe the disconnected queue.
         unsafe { SetEvent(self.select_event.as_raw_handle()) };
-        self.render.take();
-        let deadline = Instant::now() + Duration::from_millis(250);
-        while self.threads.iter().any(|thread| !thread.is_finished()) && Instant::now() < deadline {
+        self.queue.clear();
+        for renderer in self.renderers.drain(..) {
+            if let Some((_, Pending::Load(_, cancel))) = renderer.active {
+                cancel.store(true, Ordering::Release);
+            }
+            self.retiring.push(renderer.thread);
+        }
+        self.retiring.extend(self.selector.take());
+        // Let a cancelled dedicated worker drain and delete its staging copy
+        // before the resident instance hands off to a subsequent process.
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while self.retiring.iter().any(|thread| !thread.is_finished()) && Instant::now() < deadline
+        {
             thread::sleep(Duration::from_millis(5));
         }
-        for thread in self.threads.drain(..).filter(JoinHandle::is_finished) {
+        for thread in self.retiring.drain(..).filter(JoinHandle::is_finished) {
             let _ = thread.join();
         }
     }
@@ -190,41 +359,44 @@ fn select_loop(
     unsafe { CoUninitialize() };
 }
 
-fn render_loop(rx: &Mutex<Receiver<Work>>, events: WakeSender) {
-    loop {
-        let job = {
-            let Ok(receiver) = rx.lock() else { break };
-            let Ok(job) = receiver.recv() else { break };
-            job
-        };
-        match job {
-            Work::Load(id, path, cancel) => {
+fn process(job: Work) -> Event {
+    match job {
+        Work::Load {
+            id,
+            path,
+            cancel,
+            catalog,
+            viewer,
+        } => {
+            if !cancel.load(Ordering::Acquire) {
+                let content = inspect(&path, id, &cancel, &catalog, viewer.as_deref());
                 if !cancel.load(Ordering::Acquire) {
-                    let content = inspect(&path, &cancel);
-                    if !cancel.load(Ordering::Acquire) {
-                        let _ = events.send(Event::Content(id, content));
-                    } else {
-                        let _ = events.send(Event::Cancelled(id));
-                    }
-                } else {
-                    let _ = events.send(Event::Cancelled(id));
+                    return Event::Content(id, content);
                 }
             }
-            Work::Check(id, path, cancel) => {
-                if !cancel.load(Ordering::Acquire) {
-                    let current = fs::metadata(path).ok().map(|metadata| stamp(&metadata));
-                    let _ = events.send(Event::FileStamp(id, current));
-                }
+            Event::Cancelled(id)
+        }
+        Work::Check(id, path, cancel) => {
+            if !cancel.load(Ordering::Acquire) {
+                let current = fs::metadata(path).ok().map(|metadata| stamp(&metadata));
+                return Event::FileStamp(id, current);
             }
-            Work::CheckDirectory(id, path) => {
-                let is_directory = fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
-                let _ = events.send(Event::DirectoryAdmission(id, is_directory));
-            }
+            Event::Cancelled(id)
+        }
+        Work::CheckDirectory(id, path) => {
+            let is_directory = fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
+            Event::DirectoryAdmission(id, is_directory)
         }
     }
 }
 
-fn inspect(path: &Path, cancel: &AtomicBool) -> Content {
+fn inspect(
+    path: &Path,
+    id: RequestId,
+    cancel: &Arc<AtomicBool>,
+    catalog: &Catalog,
+    viewer: Option<&str>,
+) -> Content {
     let title = path
         .file_name()
         .unwrap_or(path.as_os_str())
@@ -234,7 +406,7 @@ fn inspect(path: &Path, cancel: &AtomicBool) -> Content {
         return Content {
             title,
             body: "Windows shell item\r\nOpen the item in Explorer.".into(),
-            stamp: None,
+            ..Content::default()
         };
     }
     let metadata = match fs::metadata(path) {
@@ -248,7 +420,7 @@ fn inspect(path: &Path, cancel: &AtomicBool) -> Content {
                     _ => "The item could not be read.",
                 }
                 .into(),
-                stamp: None,
+                ..Content::default()
             };
         }
     };
@@ -264,35 +436,41 @@ fn inspect(path: &Path, cancel: &AtomicBool) -> Content {
             title,
             body: "The item is online-only. Open it to make it available locally.".into(),
             stamp: Some(file_stamp),
+            ..Content::default()
         };
     }
 
-    let body = if metadata.is_dir() {
-        "Folder\r\n\r\nOpen in Explorer to browse its contents.".into()
-    } else if metadata.is_file() {
-        let text = if cancel.load(Ordering::Acquire) {
-            None
-        } else {
-            read_text(path, metadata.len(), cancel).ok().flatten()
-        };
-        text.unwrap_or_else(|| {
-            format!(
-                "File\r\n\r\nSize: {} bytes\r\nOpen with an installed application.",
-                metadata.len()
-            )
-        })
+    let (kind, bytes) = if metadata.is_file() {
+        let probe_size = metadata.len().min(ProbeLimits::default().max_bytes as u64);
+        match read_prefix(path, probe_size, cancel) {
+            Ok(bytes) => (ItemKind::File, bytes),
+            Err(_) => (ItemKind::Unknown, Vec::new()),
+        }
+    } else if metadata.is_dir() {
+        (ItemKind::Directory, Vec::new())
     } else {
-        "This item has no file preview.".into()
+        (ItemKind::Unknown, Vec::new())
     };
+    let input = ViewerInput {
+        path,
+        kind,
+        size: Some(metadata.len()),
+        prefix: &bytes,
+    };
+    let (body, actions) = catalog.render(id, input, viewer, Arc::clone(cancel));
     Content {
         title,
         body,
+        actions,
         stamp: Some(file_stamp),
     }
 }
 
-fn read_text(path: &Path, size: u64, cancel: &AtomicBool) -> io::Result<Option<String>> {
-    let capture_size = size.min(MAX_TEXT);
+pub(super) fn read_prefix(
+    path: &Path,
+    capture_size: u64,
+    cancel: &AtomicBool,
+) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?.take(capture_size);
     let mut bytes = Vec::with_capacity(capture_size as usize);
     let mut chunk = [0; 8192];
@@ -303,21 +481,12 @@ fn read_text(path: &Path, size: u64, cancel: &AtomicBool) -> io::Result<Option<S
         }
         bytes.extend_from_slice(&chunk[..size]);
     }
-    if cancel.load(Ordering::Acquire) {
-        return Ok(None);
-    }
-    let Some(mut text) = decode_text(&bytes, size > MAX_TEXT) else {
-        return Ok(None);
-    };
-    if size > MAX_TEXT {
-        text.push_str("\r\n\r\n[Preview limited to the first 256 KiB]");
-    }
-    Ok(Some(windows_lines(&break_long_words(&text))))
+    Ok(bytes)
 }
 
 /// A native edit control wraps an unbroken run in quadratic time, which freezes the UI
 /// thread for minified or binary-like text, so long runs are broken for display.
-fn break_long_words(text: &str) -> String {
+pub(super) fn break_long_words(text: &str) -> String {
     let mut result = String::with_capacity(text.len() + text.len() / MAX_WORD);
     let mut run = 0;
     for character in text.chars() {
@@ -335,7 +504,7 @@ fn break_long_words(text: &str) -> String {
     result
 }
 
-fn decode_text(bytes: &[u8], clipped: bool) -> Option<String> {
+pub(super) fn decode_text(bytes: &[u8], clipped: bool) -> Option<String> {
     for (marker, little_endian) in [([0xff, 0xfe], true), ([0xfe, 0xff], false)] {
         if let Some(rest) = bytes.strip_prefix(&marker) {
             let mut units: Vec<_> = rest
@@ -378,7 +547,7 @@ fn decode_text(bytes: &[u8], clipped: bool) -> Option<String> {
     }
 }
 
-fn windows_lines(text: &str) -> String {
+pub(super) fn windows_lines(text: &str) -> String {
     if !text.contains('\n') {
         return text.into();
     }
@@ -406,6 +575,61 @@ fn stamp(metadata: &Metadata) -> Stamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_lanes_are_retired_without_losing_the_queue_or_accepting_late_replies() {
+        let (reliable, rx) = mpsc::channel();
+        let (input, _keys) = mpsc::sync_channel(2);
+        let events = WakeSender {
+            thread: 0,
+            reliable,
+            input,
+            wake_posted: Arc::new(AtomicBool::new(true)),
+            input_overflow: Arc::new(AtomicBool::new(false)),
+        };
+        let mut workers = Workers::start(events).unwrap();
+        let id = RequestId {
+            window: 7,
+            generation: 3,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let catalog = Arc::new(Catalog::new(
+            &quicklook_wrust::settings::Settings::default(),
+            Path::new("."),
+        ));
+        assert!(workers.render(Work::Load {
+            id,
+            path: PathBuf::from("Cargo.toml"),
+            cancel: cancel.clone(),
+            catalog,
+            viewer: None,
+        }));
+        assert!(workers.render(Work::CheckDirectory(2, PathBuf::from("."))));
+        assert!(workers.render(Work::CheckDirectory(3, PathBuf::from("."))));
+        // Hold completions in the owner queue beyond the deadline, then release
+        // them in arbitrary order. Both expired lanes must have a defined result.
+        workers.check_deadlines(Instant::now() + JOB_LIMIT);
+        assert!(cancel.load(Ordering::Acquire));
+        let mut expired = [false; 2];
+        let mut recovered = false;
+        while !expired.iter().all(|done| *done) || !recovered {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Event::Content(request, content) => {
+                    assert_eq!(request, id);
+                    assert!(content.body.contains("timed out"));
+                    expired[0] = true;
+                }
+                Event::DirectoryAdmission(2, false) => expired[1] = true,
+                Event::RenderDone(number, result) if workers.completed(number) => {
+                    assert!(matches!(*result, Event::DirectoryAdmission(3, true)));
+                    recovered = true;
+                }
+                Event::RenderDone(..) => {}
+                _ => panic!("unexpected worker reply"),
+            }
+        }
+        assert!(!workers.busy());
+    }
 
     #[test]
     fn text_sniff_handles_unicode_and_keeps_binary_out() {

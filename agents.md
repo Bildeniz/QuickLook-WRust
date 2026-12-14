@@ -269,6 +269,18 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 
 Record every code change that alters host behavior here, with the cause and the verification used.
 
+### 2026-12-14 — P3 native viewers and worker isolation
+
+| Reason | Host behavior | Verification |
+|---|---|---|
+| A preview can disappear behind the originating window. | New settings and preview options default to Always on top. Saved `topmost: false` remains effective. The current interface and new viewer actions use English. | Settings compatibility and native pin caption tests. |
+| File inspection previously selected text or a summary in a single function. | A worker initializes the registry on first use of each settings snapshot. It probes a shared prefix, creates a fresh session, cleans up after faults and sends the UI an owned document. Declines skip a candidate. A failed selected viewer opens file information. | Lifecycle fault, fallback, tie, signature, dependency, priority and override tests in [viewer.rs](src/viewer.rs). |
+| Pinned and transient windows can refer to different files while a menu is open. | More offers enabled named viewers. Host actions carry their window and generation, and stale callbacks are discarded. Reload returns to automatic selection. | Two-window command tests and a release worker test that moved the native caret, reopened with Text and restored automatic dispatch. |
+| A package needs an explicit trust decision and limited access to user data. | No external discovery without a manifest digest approval. The host checks the executable hash and runs a staged copy in a per-request low-privilege AppContainer and job. [Protocol 1.0](docs/plugin-protocol.md) bounds input, output, capabilities, cancellation and release. | A standard-user isolation test covered a protected file, loopback control, child creation, worker failures and recovery. The native smoke covered approval and executable replacement. |
+| Repeated previews must stay fresh and blocked I/O must release capacity. | A 2 MiB, 64-entry text cache keys on the exact data consumed. Unknown dependencies prevent reuse. Two content workers draw from a bounded queue. Overdue jobs receive a terminal result and retired threads cannot commit late results. Shutdown requests cancellation and waits for bounded cleanup. | Cache invalidation and stalled-worker tests plus [P3 recovery measurements](progress.md#p3-verification). |
+
+Formatting, Clippy with warnings denied, 47 default Rust tests and the separate Windows isolation test passed. Three consecutive release smoke runs with the example worker passed after the trace reader was changed to consume complete JSONL records. Package management and full rendering of rich documents remain in their respective later milestones.
+
 ### 2026-12-13 — Native host alpha robustness review
 
 Baseline before the review: `cargo fmt --check`, `cargo clippy -D warnings`, 17 unit tests and the release native smoke all passed. The review read the controller, input state machine, protocol, settings, UI-thread loop, tray, keyboard hook, IPC, workers, Shell selection, Share and preview window code against the P0–P2 acceptance rows in [progress.md](progress.md).

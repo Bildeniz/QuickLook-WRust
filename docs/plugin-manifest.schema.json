@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuickLook-WRust native plugin manifest, schema 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "version", "publisher", "priority", "formats", "protocol", "entry_points"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "type": "string", "maxLength": 80, "pattern": "^(?!builtin\\.)(?!([Cc][Oo][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Pp][Rr][Nn]|[Cc][Oo][Mm][0-9]|[Ll][Pp][Tt][0-9])(\\.|$))[A-Za-z0-9][A-Za-z0-9_-]*(\\.[A-Za-z0-9_-]+)*$" },
+    "version": { "$ref": "#/$defs/version" },
+    "min_host": { "anyOf": [{ "$ref": "#/$defs/version" }, { "type": "null" }] },
+    "publisher": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "priority": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+    "formats": {
+      "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+      "items": { "type": "string", "maxLength": 40, "pattern": "^(\\.[a-z0-9][a-z0-9_-]*)+$" }
+    },
+    "protocol": {
+      "type": "object", "additionalProperties": false,
+      "required": ["major", "min_minor", "max_minor"],
+      "properties": {
+        "major": { "const": 1 },
+        "min_minor": { "$ref": "#/$defs/u16" },
+        "max_minor": { "$ref": "#/$defs/u16" }
+      }
+    },
+    "entry_points": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "x64": { "anyOf": [{ "$ref": "#/$defs/entry" }, { "type": "null" }] },
+        "arm64": { "anyOf": [{ "$ref": "#/$defs/entry" }, { "type": "null" }] }
+      },
+      "anyOf": [
+        { "required": ["x64"], "properties": { "x64": { "$ref": "#/$defs/entry" } } },
+        { "required": ["arm64"], "properties": { "arm64": { "$ref": "#/$defs/entry" } } }
+      ]
+    },
+    "capabilities": {
+      "type": "array", "uniqueItems": true, "maxItems": 2, "default": [],
+      "items": { "enum": ["companion_assets", "output_assets"] }
+    }
+  },
+  "$defs": {
+    "u16": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "version": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})$" },
+    "entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "maxLength": 240, "pattern": "^([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.[eE][xX][eE]$" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    }
+  }
+}

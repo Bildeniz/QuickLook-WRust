@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 pub type WindowId = u64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RequestId {
     pub window: WindowId,
     pub generation: u64,

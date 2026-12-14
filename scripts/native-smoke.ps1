@@ -1,7 +1,11 @@
 [CmdletBinding()]
 param(
     [string]$Binary = (Join-Path $PSScriptRoot '../target/debug/quicklook-wrust.exe'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/native-smoke')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/native-smoke'),
+    [string]$Worker,
+    [switch]$Soak,
+    [ValidateRange(0, 86400)]
+    [int]$IdleSeconds = 1800
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,6 +44,8 @@ namespace QuickLookRustSmoke
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string windowClass, string title);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(
             IntPtr window, uint message, IntPtr parameter, StringBuilder text, uint flags, uint timeout, out IntPtr result);
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] private static extern IntPtr SendScalar(
+            IntPtr window, uint message, IntPtr parameter, IntPtr data, uint flags, uint timeout, out IntPtr result);
 
         public static IntPtr Find(int process, string title)
         {
@@ -66,6 +72,27 @@ namespace QuickLookRustSmoke
             return SendMessageTimeout(edit, 0x000D, new IntPtr(buffer.Capacity), buffer, 2, 250, out result) == IntPtr.Zero
                 ? String.Empty : buffer.ToString();
         }
+
+        // Exercise the same command handler as More, without moving the user's mouse.
+        public static void InvokeViewerCommand(IntPtr preview, int process, int index)
+        {
+            uint owner;
+            GetWindowThreadProcessId(preview, out owner);
+            if (owner != (uint)process) throw new InvalidOperationException("Unexpected preview owner.");
+            IntPtr result;
+            const int firstViewerAction = 100;
+            if (SendScalar(preview, 0x0111, new IntPtr(firstViewerAction + index), preview, 2, 500, out result) == IntPtr.Zero)
+                throw new InvalidOperationException("The preview did not accept the viewer command.");
+        }
+
+        public static int CaretPosition(IntPtr preview)
+        {
+            var edit = FindWindowEx(preview, IntPtr.Zero, "Edit", null);
+            IntPtr result;
+            // EM_GETSEL returns the start offset in the low word for this short fixture.
+            return edit != IntPtr.Zero && SendScalar(edit, 0x00B0, IntPtr.Zero, IntPtr.Zero, 2, 250, out result) != IntPtr.Zero
+                ? (int)(result.ToInt64() & 0xffff) : -1;
+        }
     }
 }
 '@
@@ -87,7 +114,13 @@ function Wait-Until {
 function Get-Trace {
     $path = Join-Path $run 'preview-trace.jsonl'
     if (Test-Path -LiteralPath $path) {
-        Get-Content -LiteralPath $path | ForEach-Object { $_ | ConvertFrom-Json }
+        # A poll can race the writer. Only a newline commits a complete JSON record.
+        $snapshot = Get-Content -LiteralPath $path -Raw
+        if (-not $snapshot) { return }
+        $end = $snapshot.LastIndexOf("`n")
+        if ($end -gt 0) {
+            $snapshot.Substring(0, $end).Split("`n") | ForEach-Object { $_ | ConvertFrom-Json }
+        }
     }
 }
 
@@ -103,9 +136,151 @@ function Send-ResidentCommand {
     }
 }
 
+function Get-ResidentSample {
+    $hostProcess.Refresh()
+    [pscustomobject]@{
+        private_bytes = $hostProcess.PrivateMemorySize64
+        handles = $hostProcess.HandleCount
+        threads = $hostProcess.Threads.Count
+        cpu_ms = $hostProcess.TotalProcessorTime.TotalMilliseconds
+    }
+}
+
+function Test-NativeWorker {
+    $package = Join-Path $run 'Plugins/fixture.echo'
+    New-Item -Path $package -ItemType Directory -Force | Out-Null
+    $executable = Join-Path $package 'preview_worker.exe'
+    Copy-Item -LiteralPath $Worker -Destination $executable
+    $platform = switch ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()) {
+        'X64' { 'x64' }
+        'Arm64' { 'arm64' }
+        default { throw 'Unsupported worker test architecture.' }
+    }
+    $entry = @{
+        path = 'preview_worker.exe'
+        sha256 = (Get-FileHash -LiteralPath $executable).Hash.ToLowerInvariant()
+    }
+    $manifest = @{
+        schema_version = 1
+        id = 'fixture.echo'
+        version = '1.0.0'
+        publisher = 'Test fixture'
+        priority = 10
+        formats = @('.fixture')
+        protocol = @{ major = 1; min_minor = 0; max_minor = 0 }
+        entry_points = @{ $platform = $entry }
+    }
+    $manifestPath = Join-Path $package 'manifest.json'
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+    $inputPath = Join-Path $run 'Unicode test.fixture'
+    [IO.File]::WriteAllText($inputPath, 'İstanbul')
+    Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $inputPath))
+    Wait-Until -What 'an unapproved worker being skipped' -Condition {
+        $handle = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($inputPath))
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($handle) -eq 'İstanbul'
+    }
+    $handle = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($inputPath))
+    $configuration = @{
+        schema_version = 1
+        show_tray = $false
+        trusted_manifests = @{ 'fixture.echo' = (Get-FileHash -LiteralPath $manifestPath).Hash.ToLowerInvariant() }
+    }
+    $configuration | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $run 'settings.json') -Encoding utf8NoBOM
+    Send-ResidentCommand -Arguments @('--reload-settings')
+    Send-ResidentCommand -Arguments @('--reload')
+    Wait-Until -What 'a verified worker result' -Milliseconds 10000 -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($handle) -eq ("Worker preview" + [Environment]::NewLine + 'İstanbul')
+    }
+    # Enabled alternatives are Text and File information, followed by the worker action.
+    [QuickLookRustSmoke.WindowProbe]::InvokeViewerCommand($handle, $hostProcess.Id, 2)
+    Wait-Until -What 'the worker action moving the caret to line two' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::CaretPosition($handle) -eq ("Worker preview" + [Environment]::NewLine).Length
+    }
+    [QuickLookRustSmoke.WindowProbe]::InvokeViewerCommand($handle, $hostProcess.Id, 0)
+    Wait-Until -What 'an explicit reopen with the built-in text viewer' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($handle) -eq 'İstanbul'
+    }
+    Send-ResidentCommand -Arguments @('--reload')
+    Wait-Until -What 'automatic worker selection after a named reopen' -Milliseconds 10000 -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($handle).Contains('Worker preview')
+    }
+    [IO.File]::AppendAllText($executable, 'changed')
+    Send-ResidentCommand -Arguments @('--reload')
+    Wait-Until -What 'fallback on worker hash mismatch' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($handle).Contains('Size: ')
+    }
+    Copy-Item -LiteralPath $Worker -Destination $executable -Force
+    Send-ResidentCommand -Arguments @('--reload')
+    Wait-Until -What 'worker recovery after replacement' -Milliseconds 10000 -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($handle).Contains('Worker preview')
+    }
+    Send-ResidentCommand -Arguments @('--close')
+}
+
+function Test-ResidentRecovery {
+    $idle = [Diagnostics.Stopwatch]::StartNew()
+    $samples = @()
+    do {
+        if ($hostProcess.HasExited) { throw 'Resident exited during idle observation.' }
+        $samples += Get-ResidentSample
+        $remaining = $IdleSeconds - $idle.Elapsed.TotalSeconds
+        if ($remaining -le 0) { break }
+        Start-Sleep -Seconds ([Math]::Min(15.0, $remaining))
+    } while ($true)
+    $baseline = $samples[-1]
+    $checks = @()
+    $files = 0..7 | ForEach-Object { Join-Path $run "sample-$_.txt" }
+    foreach ($index in 1..500) {
+        $path = $files[$index % $files.Count]
+        $expected = 'Sample {0:D4}' -f $index
+        [IO.File]::WriteAllText($path, $expected)
+        Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $path))
+        Wait-Until -What "content $index" -Condition {
+            $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($path))
+            [QuickLookRustSmoke.WindowProbe]::ReadContent($window) -eq $expected
+        }
+        if ($index % 50 -eq 0) {
+            Send-ResidentCommand -Arguments @('--close')
+            $checks += Get-ResidentSample
+        }
+    }
+    Start-Sleep -Seconds 5
+    $end = Get-ResidentSample
+    $growth = $end.private_bytes - $baseline.private_bytes
+    $report = [pscustomobject]@{
+        idle_seconds = $IdleSeconds
+        idle_samples = $samples
+        post_close_samples = $checks
+        settled = $end
+        private_bytes_delta = $growth
+        navigations = 500
+    }
+    $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $run 'soak.json')
+    if ($growth -gt [Math]::Max([double]16MB, $baseline.private_bytes * 0.10)) {
+        throw 'Post-close private memory exceeds the recovery budget.'
+    }
+    return $report
+}
+
 try {
     $hostProcess = Start-Process -FilePath $binaryPath -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $run 'resident.stderr')
     Wait-Until -What 'resident readiness' -Condition { @(Get-Trace | Where-Object event -eq 'resident_ready').Count -gt 0 }
+    if ($Soak) {
+        $report = Test-ResidentRecovery
+        Send-ResidentCommand -Arguments @('--quit')
+        if (-not $hostProcess.WaitForExit(6000) -or $hostProcess.ExitCode -ne 0) {
+            throw 'The resident process did not shut down after the soak.'
+        }
+        [pscustomobject]@{
+            result = 'passed'
+            report = (Join-Path $run 'soak.json')
+            navigations = $report.navigations
+            baseline = $report.idle_samples[-1]
+            settled = $report.settled
+            private_bytes_delta = $report.private_bytes_delta
+        } | ConvertTo-Json
+        return
+    }
     Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $fixture))
     Wait-Until -What 'first preview content' -Condition { @(Get-Trace | Where-Object event -eq 'content_committed').Count -ge 1 }
     $preview = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($fixture))
@@ -152,6 +327,7 @@ try {
     if (@(Get-Trace | Where-Object { $_.event -eq 'close_acknowledged' -and $_.window -eq $pin.window }).Count) {
         throw 'Closing the transient preview closed the pinned preview.'
     }
+    if ($Worker) { Test-NativeWorker }
 
     Send-ResidentCommand -Arguments @('--quit')
     if (-not $hostProcess.WaitForExit(6000) -or $hostProcess.ExitCode -ne 0) {
@@ -185,6 +361,7 @@ try {
         dotted_directory_admission_verified = $true
         external_unicode_content_verified = $true
         simultaneous_start_verified = $true
+        worker_round_trip_verified = [bool]$Worker
         trace = (Join-Path $run 'preview-trace.jsonl')
     } | ConvertTo-Json
 }
