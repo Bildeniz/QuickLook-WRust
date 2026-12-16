@@ -39,6 +39,8 @@ namespace QuickLookRustSmoke
         private delegate bool WindowCallback(IntPtr window, IntPtr state);
         [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr state);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr window, int index);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string windowClass, string title);
@@ -117,6 +119,23 @@ namespace QuickLookRustSmoke
                 return false;
             }, IntPtr.Zero);
             return match;
+        }
+
+        public static bool IsTopmost(IntPtr window)
+        {
+            const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8;
+            return (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        }
+
+        public static bool Above(IntPtr upper, IntPtr lower)
+        {
+            bool foundUpper = false, foundLower = false;
+            EnumWindows(delegate(IntPtr window, IntPtr state) {
+                if (window == upper) foundUpper = true;
+                if (window == lower) foundLower = true;
+                return !foundLower;
+            }, IntPtr.Zero);
+            return foundUpper && foundLower;
         }
 
         public static string ReadContent(IntPtr preview)
@@ -403,6 +422,10 @@ try {
     if ($preview -eq [IntPtr]::Zero -or -not ([QuickLookRustSmoke.WindowProbe]::ReadContent($preview).Contains('İstanbul'))) {
         throw 'The native preview did not expose the expected Unicode content.'
     }
+    if (-not [QuickLookRustSmoke.WindowProbe]::IsTopmost($preview) -or
+        [QuickLookRustSmoke.WindowProbe]::GetForegroundWindow() -eq $preview) {
+        throw 'The first preview must be topmost without taking keyboard focus.'
+    }
     $hostProcess.Refresh()
     $firstPrivateBytes = $hostProcess.PrivateMemorySize64
     Send-ResidentCommand -Arguments @('--reload')
@@ -418,7 +441,7 @@ try {
         throw 'Reload did not advance the same preview window to a new generation.'
     }
 
-    Set-Content -LiteralPath (Join-Path $run 'settings.json') -Value '{"schema_version":1,"show_tray":false,"auto_reload":true}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $run 'settings.json') -Value '{"schema_version":1,"show_tray":false,"auto_reload":true,"topmost":false}' -Encoding utf8
     Send-ResidentCommand -Arguments @('--reload-settings')
     Send-ResidentCommand -Arguments @(('"{0}"' -f $fixture), '--pin')
     Wait-Until -What 'pinned preview' -Condition { @(Get-Trace | Where-Object event -eq 'preview_pinned').Count -eq 1 }
@@ -432,10 +455,23 @@ try {
     if (-not ([QuickLookRustSmoke.WindowProbe]::ReadContent($pinnedWindow).Contains('Changed content'))) {
         throw 'Auto reload did not update the native content control.'
     }
+    if ([QuickLookRustSmoke.WindowProbe]::IsTopmost($pinnedWindow)) {
+        throw 'An explicit topmost opt-out was ignored.'
+    }
+    Set-Content -LiteralPath (Join-Path $run 'settings.json') -Value '{"schema_version":1,"show_tray":false,"auto_reload":true,"topmost":true}' -Encoding utf8
+    Send-ResidentCommand -Arguments @('--reload-settings')
+    Wait-Until -What 'the pinned window adopting the enabled topmost preference' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::IsTopmost($pinnedWindow)
+    }
     Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $dottedFolder))
     Wait-Until -What 'the directory with a blocked file suffix' -Condition { @(Get-Trace | Where-Object event -eq 'content_committed').Count -ge 5 }
     $folder = Get-Trace | Where-Object event -eq 'content_committed' | Select-Object -Last 1
     if ($folder.window -eq $pin.window) { throw 'A transient directory replaced the pinned preview.' }
+    $transient = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($dottedFolder))
+    if (-not [QuickLookRustSmoke.WindowProbe]::IsTopmost($transient) -or
+        -not [QuickLookRustSmoke.WindowProbe]::Above($transient, $pinnedWindow)) {
+        throw 'The new preview opened behind the pinned window.'
+    }
     Send-ResidentCommand -Arguments @('--close')
     Wait-Until -What 'the transient directory close' -Condition {
         @(Get-Trace | Where-Object { $_.event -eq 'close_acknowledged' -and $_.window -eq $folder.window }).Count -ge 1
@@ -475,6 +511,7 @@ try {
         active_private_bytes = $firstPrivateBytes
         after_close_private_bytes = $closedPrivateBytes
         pinned_reload_and_isolation_verified = $true
+        topmost_and_z_order_verified = $true
         dotted_directory_admission_verified = $true
         external_unicode_content_verified = $true
         metadata_and_thumbnail_verified = $true
