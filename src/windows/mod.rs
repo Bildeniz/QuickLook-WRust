@@ -441,7 +441,13 @@ impl App {
                     }
                     window.ui.set_actions(request, content.actions);
                     window.ui.set_picture(content.picture, content.online);
-                    window.ui.set_content(&content.title, &content.body);
+                    if content.text {
+                        window
+                            .ui
+                            .set_text(&content.title, content.body, self.settings.text);
+                    } else {
+                        window.ui.set_content(&content.title, &content.body);
+                    }
                     let elapsed = window.started.elapsed();
                     self.log("content_committed", Some(request), Some(elapsed));
                 }
@@ -879,6 +885,15 @@ impl App {
                             ..Default::default()
                         },
                     );
+                }
+                Ok(())
+            }
+            PreviewEvent::TextOptions(request, options) => {
+                if self.controller.accepts(request) {
+                    self.settings.text = options;
+                    if self.settings.write(&self.settings_path).is_err() {
+                        self.log("settings_write_failed", None, None);
+                    }
                 }
                 Ok(())
             }

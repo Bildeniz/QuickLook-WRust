@@ -153,7 +153,7 @@ Use the pinned eligibility and UI behavior in [agents.md](agents.md) when constr
 | Task | Reference family | Planned implementation and pass condition |
 |---|---|---|
 | ☑ P4-01 | Host file and folder information fallback, plus ThumbnailViewer | Render filesystem metadata, a shell icon and available thumbnail. Define count/size work, progress and cancellation for folders according to the baseline. Pass with empty files, folders, missing or broken thumbnail providers, disconnected paths, unsupported files and permission-denied folders, with deterministic fallback and opt-in hydration. |
-| ☐ P4-02 | TextViewer | Detect encoding and text eligibility from bounded samples, support generated and extensionless text, stream or virtualize long buffers, add syntax highlighting and the baseline's controls, and load compatible user settings through the migration path. Pass with BOM/no-BOM Unicode, legacy encodings observed upstream, very long lines, mixed line endings, text mistaken for binary and baseline text/binary routing. |
+| ☑ P4-02 | TextViewer | Detect encoding and text eligibility from bounded samples, support generated and extensionless text, stream or virtualize long buffers, add syntax highlighting and the baseline's controls, and load compatible user settings through the migration path. Pass with BOM/no-BOM Unicode, legacy encodings observed upstream, very long lines, mixed line endings, text mistaken for binary and baseline text/binary routing. |
 | ☐ P4-03 | ImageViewer | Ship basic decoding first, then animation, large/animated/specialized formats, metadata/orientation, vector handling, fit/zoom/pan and clipboard behavior as verified. Choose tested dependency paths per codec and architecture. Pass with transparent, multi-frame, rotated, high-resolution, representative RAW and actual configured image formats. Cap decoded pixels, frame counts and metadata sizes. |
 | ☐ P4-04 | ArchiveViewer | Read member metadata and render a virtualized hierarchy, including verified nested and compound formats. Support observed password/multi-volume information states through fixture-bounded operations. Pass with quoted and Unicode names, duplicate paths, supported compression types, truncated/wrong-password archives, very large listings and bounded directory traversal. |
 | ☐ P4-05 | CsvViewer | Implement delimiter and encoding detection, wide rows and virtualized records. Match case-sensitive search, row numbering, multi-cell selection/copy at the source pin, the 10,000-row truncation marker and reopen-as-text behavior. Pass with CSV/TSV/PSV routes, quoted newlines, escaped fields, inconsistent columns and a large file with bounded startup CPU. |
@@ -177,6 +177,14 @@ Windows 11 build 26300, MSVC x64, unpackaged build, 2026-12-14. Formatting, Clip
 | [Image controls](src/windows/image_actions.rs) | Tests cover pixel conversion, PNG round trips and preservation of an existing destination on encoding failure. Zoom, fit, inversion, clipboard copy and save apply to the displayed thumbnail. |
 
 Permission errors, disconnected locations and online-only attributes were exercised with synthetic cases. Live cloud providers, disconnected network shares, real vendor files across format versions and interactive clipboard/save dialogs remain outside the automated evidence.
+
+### P4-02 verification
+
+2026-12-16. The [native reader](src/windows/text.rs) formats one page of at most 16 KiB of UTF-8 at a time. The worker reads up to 5 MiB of source bytes and keeps the decoded prefix available for navigation. Large inputs skip the 2 MiB render cache. The 16 KiB probe supports extensionless content. Legacy encoding detection uses chardetng and encoding_rs. Detection on short or ambiguous samples is heuristic.
+
+Formatting, Clippy with warnings denied and 70 Rust tests passed. The Windows release smoke covered Unicode, an extensionless long line across two pages, wrap persistence, reload and thumbnail resizing. Unit coverage includes BOM and unmarked UTF-16, Windows-1254, binary fallback, clipped characters, mixed line endings, native paragraph numbering and escaped RTF input. Matched upstream performance and full syntax parity remain unverified.
+
+Current limits include basic lexical highlighting through 512 KiB of decoded text and selection within one page. Windows paragraph numbering restarts on pages whose starting line exceeds 65,535. RTF displays as source. KRC and resources conversion, the complete syntax catalog and custom definitions remain open.
 
 ## P5 — Complete specialized bundled viewers
 

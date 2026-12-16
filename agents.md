@@ -269,6 +269,10 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 
 Record every code change that alters host behavior here, with the cause and the verification used.
 
+### 2026-12-16 — P4-02 native text reader
+
+The original edit control inserted line breaks into long tokens and only supported a small Unicode prefix. The text path now detects legacy encodings off the UI thread and creates a read-only system Rich Edit child on demand. Only locally generated markup reaches its formatting engine. Source control words remain literal. The native settings object accepts compatible JSON keys under `text` and defaults missing fields. See [verification and limits](progress.md#p4-02-verification).
+
 ### 2026-12-16 — Rusty Quicklook
 
 The product rename changes the tray, About dialog, Cargo package and bundled executables. Keep existing data, autorun value names, IPC and worker protocol identifiers stable across the rename. The locked release build, Clippy and 65 default tests passed.

@@ -30,11 +30,13 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 
 const INFO: &str = "builtin.info";
+const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT: &str = "builtin.text";
 const THUMBNAIL: &str = "builtin.thumbnail";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Display {
+    Text,
     Document,
     Information,
     Thumbnail,
@@ -161,6 +163,7 @@ impl Catalog {
             _ => windows_lines(&break_long_words(&opened.document.display_text())),
         };
         let display = match opened.choice.id.as_str() {
+            TEXT => Display::Text,
             INFO => Display::Information,
             THUMBNAIL => Display::Thumbnail,
             _ => Display::Document,
@@ -208,7 +211,7 @@ impl Builtin {
                     _ => vec![Format::Any],
                 },
             },
-            cache: Arc::new(Mutex::new(RenderCache::new(2 * 1024 * 1024))),
+            cache: Arc::new(Mutex::new(RenderCache::new(TEXT_CACHE_BYTES))),
         }
     }
 }
@@ -225,7 +228,7 @@ impl Viewer for Builtin {
         if probe.kind() != ItemKind::File || probe.size() == Some(0) {
             return Ok(false);
         }
-        let Some(bytes) = probe.bytes(0, probe.available_bytes().min(8192)) else {
+        let Some(bytes) = probe.bytes(0, probe.available_bytes().min(16 * 1024)) else {
             return Ok(false);
         };
         Ok(decode_text(bytes, true).is_some())
@@ -283,28 +286,37 @@ impl ViewerSession for TextSession {
         let bytes = render_bytes(input, MAX_TEXT, ctx)?;
         // The plain-text renderer only consumes this prefix and size. A settings
         // reload installs a fresh catalog, so no old cache can cross that boundary.
-        let key = CacheKey::for_render(
-            Source {
-                path: input.path,
-                size,
-                consumed: &bytes,
-                companions: Some(&[]),
-            },
-            TEXT,
-            env!("CARGO_PKG_VERSION"),
-            &MAX_TEXT.to_le_bytes(),
-        );
+        let key = if bytes.len() > TEXT_CACHE_BYTES {
+            None
+        } else {
+            CacheKey::for_render(
+                Source {
+                    path: input.path,
+                    size,
+                    consumed: &bytes,
+                    companions: Some(&[]),
+                },
+                TEXT,
+                env!("CARGO_PKG_VERSION"),
+                &MAX_TEXT.to_le_bytes(),
+            )
+        };
         if let Some(hit) = key.and_then(|k| self.0.lock().ok()?.get(k)) {
             return Ok(Document::text(hit.to_string()));
         }
         let mut text = decode_text(&bytes, size > MAX_TEXT)
             .ok_or_else(|| ViewerError::Fault("Unsupported text encoding".into()))?;
         if size > MAX_TEXT {
-            text.push_str("\r\n\r\n[Preview limited to the first 256 KiB]");
+            text.push_str("\r\n\r\n[Preview limited to the first 5 MiB]");
         }
-        let rendered = windows_lines(&break_long_words(&text));
+        let rendered = if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        };
         ctx.check_cancelled()?;
-        if let Some(key) = key
+        if rendered.len() <= TEXT_CACHE_BYTES
+            && let Some(key) = key
             && let Ok(mut cache) = self.0.lock()
         {
             cache.store(key, Arc::from(rendered.as_str()));
@@ -522,11 +534,27 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_line_endings_without_splitting_long_tokens() {
+        let catalog = Catalog::new(&Settings::default(), Path::new("."));
+        let long = "a".repeat(32000);
+        let body = format!("a\rb\r\nc\n{long}");
+        assert_eq!(
+            display(&catalog, body.as_bytes(), None).0,
+            format!("a\nb\nc\n{long}")
+        );
+        assert!(
+            display(&catalog, b"PK\x03\x04\0\0", None)
+                .0
+                .contains("Size:")
+        );
+    }
+
+    #[test]
     fn preserves_the_entire_bounded_native_text_including_its_notice() {
         let catalog = Catalog::new(&Settings::default(), Path::new("."));
-        let input = "line\n".repeat(55_000);
+        let input = "line\n".repeat(1_050_000);
         let (rendered, _) = display(&catalog, input.as_bytes(), None);
-        assert!(rendered.ends_with("[Preview limited to the first 256 KiB]"));
+        assert!(rendered.ends_with("[Preview limited to the first 5 MiB]"));
         assert!(rendered.len() > MAX_TEXT as usize);
     }
 }

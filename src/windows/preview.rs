@@ -43,7 +43,10 @@ use windows_sys::w;
 mod locale;
 #[path = "picture.rs"]
 mod picture;
+#[path = "text.rs"]
+mod text;
 use locale::Labels;
+use rusty_quicklook::settings::TextSettings;
 
 const CLASS_NAME: &str = "RustyQuicklook.NativePreview";
 const CLASS_NAME_WIDE: *const u16 = w!("RustyQuicklook.NativePreview");
@@ -114,6 +117,7 @@ pub type WindowId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewEvent {
+    TextOptions(RequestId, TextSettings),
     Close(WindowId),
     Pin(WindowId),
     Viewer(RequestId, Action),
@@ -183,6 +187,7 @@ struct WindowState {
     options: Cell<PreviewOptions>,
     labels: &'static Labels,
     hwnd: Cell<HWND>,
+    reader: RefCell<Option<text::Reader>>,
     controls: Cell<Controls>,
     font: Cell<HFONT>,
     heading_font: Cell<HFONT>,
@@ -230,6 +235,7 @@ impl PreviewWindow {
             options: Cell::new(options),
             labels: Labels::current(),
             hwnd: Cell::new(null_mut()),
+            reader: RefCell::new(None),
             controls: Cell::new(Controls::default()),
             font: Cell::new(null_mut()),
             heading_font: Cell::new(null_mut()),
@@ -381,7 +387,15 @@ impl PreviewWindow {
         false
     }
 
+    pub fn set_text(&self, title: &str, body: String, settings: TextSettings) {
+        self.set_content(title, "");
+        if !text::open(&self.state, title, body, settings) {
+            self.set_content(title, "Text viewer unavailable.");
+        }
+    }
+
     pub fn set_content(&self, title: &str, text: &str) {
+        text::close(&self.state);
         let hwnd = self.state.hwnd.get();
         if hwnd.is_null() {
             return;
@@ -566,15 +580,17 @@ impl Drop for PreviewWindow {
     }
 }
 
-/// Give the standard child controls a Tab order while they have keyboard focus.
+/// Handle text shortcuts only inside the focused reader, then standard Tab navigation.
 pub fn translate_dialog_message(message: &MSG) -> bool {
-    if message.hwnd.is_null() || message.message != WM_KEYDOWN || message.wParam != VK_TAB as usize
-    {
+    if message.hwnd.is_null() || message.message != WM_KEYDOWN {
         return false;
     }
     // SAFETY: MSG was obtained from the current thread's Win32 queue. The class
     // check confines IsDialogMessageW to windows that use this layout.
     unsafe {
+        if message.wParam != VK_TAB as usize {
+            return text::shortcut(message);
+        }
         let root = GetAncestor(message.hwnd, GA_ROOT);
         let mut name = [0u16; 64];
         let len = GetClassNameW(root, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
@@ -798,6 +814,7 @@ unsafe fn run_command(hwnd: HWND, state: &WindowState, command: usize) {
         RELOAD => dispatch(Action::Reload),
         HYDRATE if state.online.get() => emit(state, |_| PreviewEvent::Hydrate(request)),
         ZOOM_IN..=SAVE_IMAGE => picture::command(state, command),
+        30..=41 => text::command(state, command),
         FIRST_VIEWER_ACTION.. => {
             if let Some(entry) = state.actions.borrow().get(command - FIRST_VIEWER_ACTION) {
                 dispatch(entry.action.clone());
@@ -860,6 +877,7 @@ unsafe fn more_menu(hwnd: HWND, state: &WindowState) -> usize {
             let label = wide(text, false);
             AppendMenuW(menu, flags | MF_STRING, command, label.as_ptr());
         };
+        text::menu(state, &append);
         append(0, OPEN_WITH, labels.open_with);
         append(0, COPY_PATH, labels.copy_path);
         append(0, SHARE, labels.share);
@@ -1109,6 +1127,7 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             text.bottom - text.top,
             1,
         );
+        text::position(state, text);
         update_information_scroll(state);
         if has_art {
             // Both the scale and the center depend on the whole client area.
@@ -1385,6 +1404,7 @@ unsafe fn apply_theme(hwnd: HWND, state: &WindowState) {
                 }
             }
         }
+        text::refresh(state);
         let dark = i32::from(themed_dark);
         DwmSetWindowAttribute(
             hwnd,

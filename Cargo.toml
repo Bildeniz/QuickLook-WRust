@@ -21,6 +21,8 @@ png = "0.18.1"
 base64 = "0.22.1"
 zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1.1.11"
+encoding_rs = "0.8.35"
+chardetng = "0.1.17"
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -28,6 +30,7 @@ embed-resource = "3.0.12"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
     "ApplicationModel_DataTransfer",
+    "Win32_UI_Controls_RichEdit",
     "Foundation",
     "Storage",
     "Storage_Streams",

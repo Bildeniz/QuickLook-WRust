@@ -35,12 +35,37 @@ pub struct Settings {
     pub show_reload: bool,
     pub auto_reload: bool,
     pub theme: Theme,
+    pub text: TextSettings,
     pub extension_allowlist: Vec<String>,
     pub extension_blocklist: Vec<String>,
     pub allowlist_enabled: bool,
     pub viewers: BTreeMap<String, crate::viewer::ViewerOverride>,
     /// Approval pins the entire package manifest, including the binary digests.
     pub trusted_manifests: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TextSettings {
+    #[serde(alias = "WordWrap")]
+    pub wrap: bool,
+    #[serde(alias = "ShowLineNumbers")]
+    pub line_numbers: bool,
+    #[serde(alias = "UseFormatDetector")]
+    pub highlight: bool,
+    #[serde(alias = "FontSize")]
+    pub font_size: u16,
+}
+
+impl Default for TextSettings {
+    fn default() -> Self {
+        Self {
+            wrap: true,
+            line_numbers: true,
+            highlight: true,
+            font_size: 14,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -57,6 +82,7 @@ impl Default for Settings {
             show_reload: false,
             auto_reload: false,
             theme: Theme::System,
+            text: TextSettings::default(),
             extension_allowlist: Vec::new(),
             extension_blocklist: vec!["insv".into()],
             allowlist_enabled: false,
@@ -198,6 +224,27 @@ pub fn data_directory() -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatible_text_keys_and_missing_preferences() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"text":{"WordWrap":false,"FontSize":18,"ShowLineNumbers":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            settings.text,
+            TextSettings {
+                wrap: false,
+                line_numbers: false,
+                font_size: 18,
+                highlight: true
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}").unwrap().text,
+            TextSettings::default()
+        );
+    }
 
     #[test]
     fn existing_settings_keep_topmost_overrides_and_require_plugin_opt_in() {

@@ -34,7 +34,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) const MAX_TEXT: u64 = 256 * 1024;
+pub(super) const MAX_TEXT: u64 = 5 * 1024 * 1024;
 const MAX_WORD: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +47,7 @@ pub struct Stamp {
 
 #[derive(Default)]
 pub struct Content {
+    pub text: bool,
     pub title: String,
     pub body: String,
     pub stamp: Option<Stamp>,
@@ -493,7 +494,9 @@ fn inspect(
     let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
     let mut body = rendered.body;
     let mut picture = None;
-    if rendered.display != Display::Document && !cancel.load(Ordering::Acquire) {
+    if matches!(rendered.display, Display::Information | Display::Thumbnail)
+        && !cancel.load(Ordering::Acquire)
+    {
         body = info::describe(path, &metadata, None);
         progress(body.clone());
         if rendered.display == Display::Thumbnail && metadata.is_file() {
@@ -518,6 +521,7 @@ fn inspect(
         title,
         body,
         actions: rendered.actions,
+        text: rendered.display == Display::Text,
         picture,
         online: false,
         stamp: Some(file_stamp),
@@ -598,46 +602,74 @@ pub(super) fn break_long_words(text: &str) -> String {
 }
 
 pub(super) fn decode_text(bytes: &[u8], clipped: bool) -> Option<String> {
-    for (marker, little_endian) in [([0xff, 0xfe], true), ([0xfe, 0xff], false)] {
-        if let Some(rest) = bytes.strip_prefix(&marker) {
-            let mut units: Vec<_> = rest
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| {
-                    if little_endian {
-                        u16::from_le_bytes(*pair)
-                    } else {
-                        u16::from_be_bytes(*pair)
-                    }
-                })
-                .collect();
-            if clipped
-                && units
-                    .last()
-                    .is_some_and(|unit| (0xd800..=0xdbff).contains(unit))
-            {
-                units.pop();
-            }
-            return Some(String::from_utf16_lossy(&units).replace('\0', "�"));
+    use encoding_rs::{UTF_16BE, UTF_16LE};
+    let sample = &bytes[..bytes.len().min(16384)];
+    let pairs = sample.as_chunks::<2>().0;
+    let zeros = |i: usize| {
+        pairs.len() >= 3
+            && pairs.iter().filter(|p| p[i] == 0 && p[1 - i] != 0).count() * 3 >= pairs.len() * 2
+    };
+    let valid = |text: String| {
+        (!text
+            .chars()
+            .any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r' | '\x0c')))
+        .then_some(text)
+    };
+    if bytes.starts_with(&[255, 254, 0, 0]) || bytes.starts_with(&[0, 0, 254, 255]) {
+        let (words, tail) = bytes[4..].as_chunks::<4>();
+        if !clipped && !tail.is_empty() {
+            return None;
         }
+        return valid(
+            words
+                .iter()
+                .map(|w| {
+                    char::from_u32(if bytes[0] == 255 {
+                        u32::from_le_bytes(*w)
+                    } else {
+                        u32::from_be_bytes(*w)
+                    })
+                })
+                .collect::<Option<String>>()?,
+        );
     }
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    if bytes
-        .iter()
-        .any(|byte| *byte < 0x20 && !b"\t\r\n\x0c".contains(byte))
-    {
+    let wide = if bytes.starts_with(&[255, 254]) {
+        Some((UTF_16LE, 2))
+    } else if bytes.starts_with(&[254, 255]) {
+        Some((UTF_16BE, 2))
+    } else if zeros(1) {
+        Some((UTF_16LE, 0))
+    } else if zeros(0) {
+        Some((UTF_16BE, 0))
+    } else {
+        None
+    };
+    let (encoding, data) = if let Some((encoding, skip)) = wide {
+        (encoding, &bytes[skip..])
+    } else {
+        if bytes.iter().any(|b| *b < 32 && !b"\r\n\t\x0c".contains(b)) {
+            return None;
+        }
+        let raw = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(bytes);
+        match std::str::from_utf8(raw) {
+            Ok(s) => return Some(s.into()),
+            Err(e) if clipped && e.error_len().is_none() => {
+                return Some(std::str::from_utf8(&raw[..e.valid_up_to()]).ok()?.into());
+            }
+            Err(_) if raw.len() != bytes.len() => return None,
+            Err(_) => {}
+        }
+        let mut detector = chardetng::EncodingDetector::new();
+        detector.feed(sample, !clipped && sample.len() == bytes.len());
+        (detector.guess(None, false), bytes)
+    };
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut text = String::with_capacity(decoder.max_utf8_buffer_length(data.len())?);
+    let (result, _, errors) = decoder.decode_to_string(data, &mut text, !clipped);
+    if errors || !matches!(result, encoding_rs::CoderResult::InputEmpty) {
         return None;
     }
-    match std::str::from_utf8(bytes) {
-        Ok(text) => Some(text.into()),
-        Err(error) if clipped && error.error_len().is_none() => {
-            std::str::from_utf8(&bytes[..error.valid_up_to()])
-                .ok()
-                .map(String::from)
-        }
-        Err(_) => None,
-    }
+    valid(text)
 }
 
 pub(super) fn windows_lines(text: &str) -> String {
@@ -746,6 +778,36 @@ mod tests {
             }
         }
         assert!(!workers.busy());
+    }
+
+    #[test]
+    fn text_encodings_and_clipped_multibyte_sequences() {
+        for bytes in [b"A\0B\0C\0".as_slice(), b"\0A\0B\0C"] {
+            assert_eq!(decode_text(bytes, false).as_deref(), Some("ABC"));
+        }
+        assert_eq!(
+            decode_text(b"\xff\xfeA\0\x3d\xd8", true).as_deref(),
+            Some("A")
+        );
+        assert_eq!(
+            decode_text(b"\0\0\xfe\xff\0\0\0A", false).as_deref(),
+            Some("A")
+        );
+        assert_eq!(
+            decode_text(b"\xef\xbb\xbfhello", false).as_deref(),
+            Some("hello")
+        );
+        let original="İstanbul, Türkiye'de yaşayan öğrenciler için güzel bir şehir. Şehirde yağış bekleniyor.".repeat(8);
+        let (bytes, _, _) = encoding_rs::WINDOWS_1254.encode(&original);
+        assert_eq!(decode_text(&bytes, false).unwrap(), original);
+        for binary in [
+            b"MZ\x90\0\0".as_slice(),
+            b"PK\x03\x04",
+            b"\xff\xfe\x01\0",
+            b"png\0binary",
+        ] {
+            assert!(decode_text(binary, false).is_none());
+        }
     }
 
     #[test]

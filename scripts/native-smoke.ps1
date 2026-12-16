@@ -140,7 +140,8 @@ namespace QuickLookRustSmoke
 
         public static string ReadContent(IntPtr preview)
         {
-            var edit = FindWindowEx(preview, IntPtr.Zero, "Edit", null);
+            var edit = FindWindowEx(preview, IntPtr.Zero, "RICHEDIT50W", null);
+            if (edit == IntPtr.Zero) edit = FindWindowEx(preview, IntPtr.Zero, "Edit", null);
             if (preview == IntPtr.Zero || edit == IntPtr.Zero) return String.Empty;
             var buffer = new StringBuilder(2048);
             IntPtr result;
@@ -165,7 +166,8 @@ namespace QuickLookRustSmoke
 
         public static int CaretPosition(IntPtr preview)
         {
-            var edit = FindWindowEx(preview, IntPtr.Zero, "Edit", null);
+            var edit = FindWindowEx(preview, IntPtr.Zero, "RICHEDIT50W", null);
+            if (edit == IntPtr.Zero) edit = FindWindowEx(preview, IntPtr.Zero, "Edit", null);
             IntPtr result;
             // EM_GETSEL returns the start offset in the low word for this short fixture.
             return edit != IntPtr.Zero && SendScalar(edit, 0x00B0, IntPtr.Zero, IntPtr.Zero, 2, 250, out result) != IntPtr.Zero
@@ -479,6 +481,27 @@ try {
     if (@(Get-Trace | Where-Object { $_.event -eq 'close_acknowledged' -and $_.window -eq $pin.window }).Count) {
         throw 'Closing the transient preview closed the pinned preview.'
     }
+    $source = Join-Path $run 'Dockerfile'
+    [IO.File]::WriteAllText($source, ("A" * 16384) + 'Second page İstanbul')
+    Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $source))
+    Wait-Until -What 'extensionless text page' -Condition {
+        $h = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Dockerfile')
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($h).Contains('AAAA')
+    }
+    $h = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Dockerfile')
+    [QuickLookRustSmoke.WindowProbe]::Command($h, $hostProcess.Id, 31)
+    Wait-Until -What 'second Unicode page' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($h).Contains('Second page İstanbul')
+    }
+    [QuickLookRustSmoke.WindowProbe]::Command($h, $hostProcess.Id, 32)
+    Wait-Until -What 'persisted wrap preference' -Condition {
+        $false -eq (Get-Content -Raw -LiteralPath (Join-Path $run 'settings.json') | ConvertFrom-Json).text.wrap
+    }
+    [QuickLookRustSmoke.WindowProbe]::Command($h, $hostProcess.Id, 30)
+    Wait-Until -What 'return to first page' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($h).Contains('AAAA')
+    }
+    Send-ResidentCommand -Arguments @('--close')
     Test-Information
     if ($Worker) { Test-NativeWorker }
 

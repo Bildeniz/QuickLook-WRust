@@ -32,6 +32,12 @@ Keep `rusty-quicklook-thumbnail.exe` beside `rusty-quicklook.exe` for embedded d
 
 Folder summaries count local entries and label partial totals. The scanner skips reparse points and online-only entries. **Download and preview** in **More** allows the cloud provider to fetch an online-only file for that request.
 
+## Text previews
+
+The reader opens up to 5 MiB of input. Use **More** for page navigation, wrapping, line numbers, reading direction, zoom and selection. With the reader focused, Ctrl+Page Down and Ctrl+Page Up move between pages. Ctrl with plus or minus changes zoom. Ctrl with left or right Shift selects reading direction. Basic code highlighting is available for recognized text up to 512 KiB. The reader treats RTF markup as literal text.
+
+The optional `text` object in settings accepts `wrap`, `line_numbers`, `highlight` and `font_size`. Defaults are true, true, true and 14. Compatible JSON spellings include `WordWrap`, `ShowLineNumbers`, `UseFormatDetector` and `FontSize`.
+
 ## Settings and verification
 
 The tray can create and open `%APPDATA%\QuickLook-WRust\settings.json`. Place a `portable.lock` marker next to the binary to use its `UserData` directory. The schema is version 1. Boolean keys include `show_tray`, `topmost`, `focus_on_open`, `close_on_lost_focus`, `close_on_space_hold`, `show_in_taskbar`, `show_transition`, `show_reload`, `auto_reload` and `allowlist_enabled`. Set `theme` to `system`, `light` or `dark`. Extension lists use `extension_allowlist` and `extension_blocklist`. Reload settings from the tray or CLI after editing.
