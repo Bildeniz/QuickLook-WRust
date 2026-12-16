@@ -269,6 +269,10 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 
 Record every code change that alters host behavior here, with the cause and the verification used.
 
+### 2026-12-16 — P4-01 thumbnail redraw
+
+Windows preserved parts of the previous thumbnail when resizing changed its scale or center. The host now invalidates the full artwork control after moving its siblings. The native smoke test samples displayed pixels without forcing a repaint. It reproduced the distortion on 8238172 and passed on the corrected release build.
+
 ### 2026-12-14 — P4-01 file information and thumbnails
 
 The previous fallback exposed a byte count or a folder label. `builtin.info` now presents the item name, kind, modification time and size, or drive capacity. A content worker reports recursive directory counts and partial totals with cancellation and bounds. The UI rejects progress from replaced or cancelled requests. Offline file data requires an explicit, generation-bound request. The default path avoids automatic downloads.

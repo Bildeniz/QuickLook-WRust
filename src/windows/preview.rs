@@ -351,7 +351,6 @@ impl PreviewWindow {
             // SAFETY: both children and their parent are owned by this UI thread.
             unsafe {
                 layout(hwnd, &self.state);
-                InvalidateRect(self.state.controls.get().art, null(), 1);
                 InvalidateRect(hwnd, null(), 1);
             }
         }
@@ -993,7 +992,12 @@ unsafe fn create_controls(
         more,
         heading,
         item_name,
-        art: child(w!("STATIC"), "Preview artwork", SS_OWNERDRAW, ART)?,
+        art: child(
+            w!("STATIC"),
+            "Preview artwork",
+            SS_OWNERDRAW | WS_CLIPSIBLINGS,
+            ART,
+        )?,
         content: child(
             w!("EDIT"),
             "",
@@ -1106,6 +1110,12 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             1,
         );
         update_information_scroll(state);
+        if has_art {
+            // Both the scale and the center depend on the whole client area.
+            // Repaint after all siblings have moved, including the pixels Windows
+            // preserved from the previous size. The owner draw fills its own background.
+            InvalidateRect(controls.art, null(), 0);
+        }
     }
 }
 

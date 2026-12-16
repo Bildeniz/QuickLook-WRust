@@ -165,6 +165,8 @@ Dependencies are P2 core rendering and P3-01 to P3-03. Advanced formats use P3-0
 
 ### P4-01 verification
 
+2026-12-16. The resize regression test failed at 990 × 580 on 8238172. After the redraw fix, the release build preserved the centered square after 24 incremental resizes and at 990 × 580, 450 × 600, 860 × 570 and 710 × 470. All 65 default Rust tests passed.
+
 Windows 11 build 26300, MSVC x64, unpackaged build, 2026-12-14. Formatting, Clippy with warnings denied and 65 default Rust tests passed. The separate standard-user isolation test passed. The [native smoke](scripts/native-smoke.ps1) verified an empty file, binary metadata, a missing file, recursive totals, an invalid design container and recovery. It observed the rendered center pixel of the generated FIG thumbnail change from red to cyan after inversion. Release window captures confirmed the dark-theme summary layout.
 
 | Area | Behavior and limits |

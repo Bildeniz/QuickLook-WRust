@@ -50,6 +50,8 @@ namespace QuickLookRustSmoke
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr window);
         [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr dc);
         [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect bounds);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
         [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr dc, int x, int y);
         [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
 
@@ -62,6 +64,43 @@ namespace QuickLookRustSmoke
             if (dc == IntPtr.Zero) return uint.MaxValue;
             try { return GetPixel(dc, bounds.Right / 2, bounds.Bottom / 2); }
             finally { ReleaseDC(child, dc); }
+        }
+
+        public static void ResizePreview(IntPtr preview, int process, int width, int height)
+        {
+            uint owner;
+            GetWindowThreadProcessId(preview, out owner);
+            if (owner != (uint)process) throw new InvalidOperationException("Unexpected preview owner.");
+            var scale = GetDpiForWindow(preview) / 96.0;
+            const uint keepPositionAndFocus = 0x0002 | 0x0004 | 0x0010;
+            if (!SetWindowPos(preview, IntPtr.Zero, 0, 0, (int)(scale * width), (int)(scale * height), keepPositionAndFocus))
+                throw new InvalidOperationException("Failed to resize the preview.");
+        }
+
+        // Sample the displayed child without PrintWindow or forced painting. A
+        // fresh paint would hide stale pixels copied from the previous size.
+        public static bool HasCenteredRedSquare(IntPtr preview)
+        {
+            var child = GetDlgItem(preview, 12);
+            Rect bounds;
+            if (child == IntPtr.Zero || !IsWindowVisible(child) || !GetClientRect(child, out bounds)) return false;
+            var w = bounds.Right;
+            var h = bounds.Bottom;
+            int edge = Math.Min(w, h), left = (w - edge) / 2, top = (h - edge) / 2;
+            if (edge < 20) return false;
+            var dc = GetDC(child);
+            if (dc == IntPtr.Zero) return false;
+            try {
+                for (int row = 0; row < 9; row++) {
+                    for (int col = 0; col < 9; col++) {
+                        int x = 3 + (w - 7) * col / 8, y = 3 + (h - 7) * row / 8;
+                        bool inside = x >= left && x < left + edge && y >= top && y < top + edge;
+                        uint pixel = GetPixel(dc, x, y);
+                        if (pixel == uint.MaxValue || (pixel == 0x0000ff) != inside) return false;
+                    }
+                }
+                return true;
+            } finally { ReleaseDC(child, dc); }
         }
 
         public static IntPtr Find(int process, string title)
@@ -135,7 +174,7 @@ function Get-Trace {
     $path = Join-Path $run 'preview-trace.jsonl'
     if (Test-Path -LiteralPath $path) {
         # A poll can race the writer. Only a newline commits a complete JSON record.
-        $snapshot = Get-Content -LiteralPath $path -Raw
+        $snapshot = (Get-Content -LiteralPath $path -Raw) -join ''
         if (-not $snapshot) { return }
         $end = $snapshot.LastIndexOf("`n")
         if ($end -gt 0) {
@@ -206,6 +245,16 @@ function Test-Information {
         [QuickLookRustSmoke.WindowProbe]::ArtworkCenter($window) -eq 0x0000ff
     }
     $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Preview.fig')
+    foreach ($step in 1..24) {
+        [QuickLookRustSmoke.WindowProbe]::ResizePreview($window, $hostProcess.Id, (710 + 11 * $step), (470 + 4 * $step))
+        Start-Sleep -Milliseconds 12
+    }
+    foreach ($size in @(@(990,580), @(450,600), @(860,570), @(710,470))) {
+        [QuickLookRustSmoke.WindowProbe]::ResizePreview($window, $hostProcess.Id, $size[0], $size[1])
+        Wait-Until -What "a centered thumbnail at $($size[0]) x $($size[1])" -Milliseconds 1500 -Condition {
+            [QuickLookRustSmoke.WindowProbe]::HasCenteredRedSquare($window)
+        }
+    }
     [QuickLookRustSmoke.WindowProbe]::Command($window, $hostProcess.Id, 17)
     Wait-Until -What 'the inverted cyan thumbnail' -Condition {
         [QuickLookRustSmoke.WindowProbe]::ArtworkCenter($window) -eq 0xffff00
@@ -429,6 +478,7 @@ try {
         dotted_directory_admission_verified = $true
         external_unicode_content_verified = $true
         metadata_and_thumbnail_verified = $true
+        thumbnail_resize_verified = $true
         simultaneous_start_verified = $true
         worker_round_trip_verified = [bool]$Worker
         trace = (Join-Path $run 'preview-trace.jsonl')
