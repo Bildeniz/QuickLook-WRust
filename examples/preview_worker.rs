@@ -1,5 +1,5 @@
 //! Standalone conformance fixture for the native one-shot worker contract.
-use quicklook_wrust::sdk::{self, Action, Document, NavigationTarget, Response};
+use rusty_quicklook::sdk::{self, Action, Document, NavigationTarget, Response};
 use std::io::{self, Read, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

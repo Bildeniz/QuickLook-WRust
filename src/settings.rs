@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn settings_replace_atomically_and_invalid_input_is_reported() {
         let directory = std::env::temp_dir().join(format!(
-            "quicklook-wrust-test-{}-{}",
+            "rusty-quicklook-test-{}-{}",
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));

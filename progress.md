@@ -1,4 +1,4 @@
-# QuickLook-WRust implementation roadmap
+# Rusty Quicklook implementation roadmap
 
 ## Status and scope
 
@@ -50,7 +50,7 @@ P4 and P5 can proceed in parallel once the P3 content types and dispatch contrac
 
 The native host also implements [P3](#p3-verification). The Rust SDK, isolated worker, routing and cache are exercised on Windows x64. P4 and P5 cover the full viewer families. P6 covers package installation, signing and updates.
 
-Build and test from the workspace with `cargo fmt --all -- --check`, `cargo clippy --offline --locked --all-targets -- -D warnings`, `cargo test --offline --locked --all-targets` and `cargo build --release --offline --locked`. The release smoke can be reproduced with `pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/quicklook-wrust.exe`. The native trace records internal load-to-commit and process samples. Comparative claims require the matched upstream observations in [the paired benchmark](#paired-performance-benchmark).
+Build and test from the workspace with `cargo fmt --all -- --check`, `cargo clippy --offline --locked --all-targets -- -D warnings`, `cargo test --offline --locked --all-targets` and `cargo build --release --offline --locked`. The release smoke can be reproduced with `pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/rusty-quicklook.exe`. The native trace records internal load-to-commit and process samples. Comparative claims require the matched upstream observations in [the paired benchmark](#paired-performance-benchmark).
 
 ## P0 — Pin the reference and define acceptance
 
@@ -135,7 +135,7 @@ On 2026-12-14, the unpackaged MSVC x64 build on Windows 11 build 26300 passed fo
 
 Both runs stayed within the [post-close budget](#proposed-performance-release-gates). The short repeat exercises the final executable. The 30-minute idle observation applies to the earlier build. These are local text-host measurements. The matched QuickLook comparison and full release workload remain open.
 
-The [build commands](README.md#settings-and-verification) include the worker smoke. The separate isolation test runs with `cargo test --locked --bin quicklook-wrust windows_lpac_protects_host_resources -- --ignored --nocapture`. For the automated recovery run use `pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/quicklook-wrust.exe -Soak`. It writes `soak.json` under a unique `artifacts/native-smoke` directory. `-IdleSeconds 5` shortens only the idle observation.
+The [build commands](README.md#settings-and-verification) include the worker smoke. The separate isolation test runs with `cargo test --locked --bin rusty-quicklook windows_lpac_protects_host_resources -- --ignored --nocapture`. For the automated recovery run use `pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/rusty-quicklook.exe -Soak`. It writes `soak.json` under a unique `artifacts/native-smoke` directory. `-IdleSeconds 5` shortens only the idle observation.
 
 ### Reference-to-Rust plugin mapping
 

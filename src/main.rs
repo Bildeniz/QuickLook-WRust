@@ -10,7 +10,7 @@ fn main() -> std::process::ExitCode {
     match windows::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("QuickLook-WRust: {error}");
+            eprintln!("Rusty Quicklook: {error}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -18,6 +18,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
-    eprintln!("QuickLook-WRust requires Windows.");
+    eprintln!("Rusty Quicklook requires Windows.");
     std::process::ExitCode::FAILURE
 }

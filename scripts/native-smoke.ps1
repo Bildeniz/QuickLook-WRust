@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Binary = (Join-Path $PSScriptRoot '../target/debug/quicklook-wrust.exe'),
+    [string]$Binary = (Join-Path $PSScriptRoot '../target/debug/rusty-quicklook.exe'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/native-smoke'),
     [string]$Worker,
     [switch]$Soak,
@@ -14,7 +14,7 @@ $runName = [guid]::NewGuid().ToString('N')
 $run = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) $runName
 New-Item -Path $run -ItemType Directory -Force | Out-Null
 $fixture = Join-Path $run 'Preview Türkçe with spaces.txt'
-Set-Content -LiteralPath $fixture -Value @('QuickLook-WRust smoke fixture.', 'İstanbul') -Encoding utf8
+Set-Content -LiteralPath $fixture -Value @('Rusty Quicklook smoke fixture.', 'İstanbul') -Encoding utf8
 $dottedFolder = Join-Path $run 'Preview folder.insv'
 New-Item -Path $dottedFolder -ItemType Directory | Out-Null
 Set-Content -LiteralPath (Join-Path $run 'settings.json') -Value '{"schema_version":1,"show_tray":false}' -Encoding utf8

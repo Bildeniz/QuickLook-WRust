@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "QuickLook-WRust native plugin manifest, schema 1",
+  "title": "Rusty Quicklook native plugin manifest, schema 1",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "id", "version", "publisher", "priority", "formats", "protocol", "entry_points"],

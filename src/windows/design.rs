@@ -24,7 +24,7 @@ pub(super) fn load(path: &Path, size: u64, cancel: &AtomicBool) -> Option<Bitmap
     }
     let worker = std::env::current_exe()
         .ok()?
-        .with_file_name("quicklook-thumbnail.exe");
+        .with_file_name("rusty-quicklook-thumbnail.exe");
     let mut exe = Vec::new();
     File::open(worker)
         .ok()?

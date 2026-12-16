@@ -2,8 +2,8 @@ use super::{
     Event, WakeSender, design, info, selection, shell_art,
     viewers::{Catalog, Display, MenuAction},
 };
-use quicklook_wrust::controller::RequestId;
-use quicklook_wrust::viewer::{ItemKind, ProbeLimits, ViewerInput};
+use rusty_quicklook::controller::RequestId;
+use rusty_quicklook::viewer::{ItemKind, ProbeLimits, ViewerInput};
 use std::{
     collections::VecDeque,
     fs::{self, File, Metadata},
@@ -710,7 +710,7 @@ mod tests {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let catalog = Arc::new(Catalog::new(
-            &quicklook_wrust::settings::Settings::default(),
+            &rusty_quicklook::settings::Settings::default(),
             Path::new("."),
         ));
         assert!(workers.render(Work::Load {

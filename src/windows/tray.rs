@@ -1,5 +1,5 @@
 use super::{Event, WakeSender, app_icon, wide};
-use quicklook_wrust::settings::Settings;
+use rusty_quicklook::settings::Settings;
 use std::{
     io,
     path::PathBuf,
@@ -65,8 +65,8 @@ struct Context {
 
 impl Tray {
     pub fn create(events: WakeSender) -> io::Result<Self> {
-        let class = wide("QuickLook-WRust.TrayOwner");
-        let title = wide("QuickLook-WRust");
+        let class = wide("RustyQuicklook.TrayOwner");
+        let title = wide("Rusty Quicklook");
         // SAFETY: all names and registration data are live during the Win32 calls.
         let instance: HINSTANCE = unsafe { GetModuleHandleW(null()) };
         let descriptor = WNDCLASSW {
@@ -119,7 +119,7 @@ impl Tray {
             data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
             data.uCallbackMessage = TRAY_NOTIFY;
             data.hIcon = app_icon();
-            for (destination, source) in data.szTip.iter_mut().zip(wide("QuickLook-WRust")) {
+            for (destination, source) in data.szTip.iter_mut().zip(wide("Rusty Quicklook")) {
                 *destination = source;
             }
         }

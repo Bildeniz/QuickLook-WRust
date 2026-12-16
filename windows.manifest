@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="QuickLook-WRust" version="0.1.0.0"/>
-  <description>QuickLook-WRust file previews</description>
+  <assemblyIdentity type="win32" name="RustyQuicklook" version="0.1.0.0"/>
+  <description>Rusty Quicklook file previews</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

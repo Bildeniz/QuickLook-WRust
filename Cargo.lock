@@ -272,7 +272,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "quicklook-wrust"
+name = "rusty-quicklook"
 version = "0.1.0"
 dependencies = [
  "base64",

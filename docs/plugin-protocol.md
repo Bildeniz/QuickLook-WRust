@@ -137,7 +137,7 @@ The SDK can encode this result as a single independent `action_reply` frame. It 
 
 ```rust
 use std::io::{self, Read, Write};
-use quicklook_wrust::sdk::{self, Action, Document, Response};
+use rusty_quicklook::sdk::{self, Action, Document, Response};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut batch = Vec::new();

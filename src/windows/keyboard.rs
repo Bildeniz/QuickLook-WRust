@@ -1,5 +1,5 @@
 use super::{Event, WakeSender};
-use quicklook_wrust::input::{Key, KeyEvent};
+use rusty_quicklook::input::{Key, KeyEvent};
 use std::{
     cell::RefCell,
     io,

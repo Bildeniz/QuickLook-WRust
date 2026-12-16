@@ -1,5 +1,5 @@
 use super::{shell_art::Bitmap, viewers::MenuAction};
-use quicklook_wrust::{controller::RequestId, sdk::Action};
+use rusty_quicklook::{controller::RequestId, sdk::Action};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::size_of;
@@ -45,8 +45,8 @@ mod locale;
 mod picture;
 use locale::Labels;
 
-const CLASS_NAME: &str = "QuickLookWRust.NativePreview";
-const CLASS_NAME_WIDE: *const u16 = w!("QuickLookWRust.NativePreview");
+const CLASS_NAME: &str = "RustyQuicklook.NativePreview";
+const CLASS_NAME_WIDE: *const u16 = w!("RustyQuicklook.NativePreview");
 const HEADER_HEIGHT: i32 = 36;
 const TOPMOST_WIDTH: i32 = 91;
 
@@ -131,7 +131,7 @@ pub struct PreviewOptions {
     pub close_on_lost_focus: bool,
     pub show_transition: bool,
     pub show_reload: bool,
-    pub theme: quicklook_wrust::settings::Theme,
+    pub theme: rusty_quicklook::settings::Theme,
 }
 
 impl Default for PreviewOptions {
@@ -143,7 +143,7 @@ impl Default for PreviewOptions {
             close_on_lost_focus: false,
             show_transition: true,
             show_reload: false,
-            theme: quicklook_wrust::settings::Theme::System,
+            theme: rusty_quicklook::settings::Theme::System,
         }
     }
 }
@@ -263,7 +263,7 @@ impl PreviewWindow {
             CreateWindowExW(
                 ex_style,
                 CLASS_NAME_WIDE,
-                w!("QuickLook-WRust"),
+                w!("Rusty Quicklook"),
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                 x,
                 y,
@@ -469,7 +469,7 @@ impl PreviewWindow {
         close_on_lost_focus: bool,
         show_reload: bool,
         show_transition: bool,
-        theme: quicklook_wrust::settings::Theme,
+        theme: rusty_quicklook::settings::Theme,
     ) {
         let hwnd = self.state.hwnd.get();
         if hwnd.is_null() {
@@ -1362,7 +1362,7 @@ unsafe fn apply_theme(hwnd: HWND, state: &WindowState) {
             &mut size,
         ) == 0
             && apps_use_light_theme == 0;
-        use quicklook_wrust::settings::Theme;
+        use rusty_quicklook::settings::Theme;
         let themed_dark = !high_contrast
             && match state.options.get().theme {
                 Theme::System => system_dark,

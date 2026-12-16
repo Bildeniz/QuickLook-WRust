@@ -1,6 +1,6 @@
-# QuickLook-WRust upstream reference
+# Rusty Quicklook upstream reference
 
-QuickLook-WRust's primary goal is to open previews faster and use less memory than QuickLook on comparable Windows workloads. Preserve the fast, familiar preview interaction and recognizable window layout while giving the Rust implementation its own visual identity and plugin contract. Use [progress.md](progress.md) to track acceptance evidence for performance, behavior, UI and compatibility.
+Rusty Quicklook's primary goal is to open previews faster and use less memory than QuickLook on comparable Windows workloads. Preserve the fast, familiar preview interaction and recognizable window layout while giving the Rust implementation its own visual identity and plugin contract. Use [progress.md](progress.md) to track acceptance evidence for performance, behavior, UI and compatibility.
 
 ## Current release scope
 
@@ -268,6 +268,10 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 ## Implementation change log
 
 Record every code change that alters host behavior here, with the cause and the verification used.
+
+### 2026-12-16 — Rusty Quicklook
+
+The product rename changes the tray, About dialog, Cargo package and bundled executables. Keep existing data, autorun value names, IPC and worker protocol identifiers stable across the rename. The locked release build, Clippy and 65 default tests passed.
 
 ### 2026-12-16 — P4-01 thumbnail redraw
 

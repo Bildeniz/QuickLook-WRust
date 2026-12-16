@@ -113,7 +113,7 @@ pub(super) fn command(state: &WindowState, command: usize) {
             MessageBoxW(
                 hwnd,
                 w!("The image could not be copied or saved."),
-                w!("QuickLook-WRust"),
+                w!("Rusty Quicklook"),
                 MB_OK | MB_ICONERROR,
             )
         };

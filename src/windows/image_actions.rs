@@ -227,7 +227,7 @@ pub(super) fn save(owner: HWND, width: u32, height: u32, bgra: &[u8]) -> io::Res
                     MessageBoxW(
                         null_mut(),
                         w!("Could not save the PNG. Check the destination and try again."),
-                        w!("QuickLook-WRust"),
+                        w!("Rusty Quicklook"),
                         MB_OK | MB_ICONERROR,
                     );
                 }

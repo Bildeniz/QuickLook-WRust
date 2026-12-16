@@ -13,7 +13,7 @@ mod viewers;
 mod work;
 
 use preview::{PreviewEvent, PreviewOptions, PreviewWindow};
-use quicklook_wrust::{
+use rusty_quicklook::{
     controller::{Change, Controller, OpenMode, RequestId, WindowId},
     input::{Action, KeyEvent, Keyboard},
     protocol::{Command, Outcome, Request},
@@ -1063,7 +1063,7 @@ impl App {
                         .name("quicklook-about".into())
                         .spawn(|| {
                             let version = concat!(
-                                "QuickLook-WRust ",
+                                "Rusty Quicklook ",
                                 env!("CARGO_PKG_VERSION"),
                                 "\r\nPortable development build"
                             );
@@ -1072,7 +1072,7 @@ impl App {
                                 MessageBoxW(
                                     null_mut(),
                                     wide(version).as_ptr(),
-                                    wide("About QuickLook-WRust").as_ptr(),
+                                    wide("About Rusty Quicklook").as_ptr(),
                                     MB_OK | MB_ICONINFORMATION,
                                 )
                             };

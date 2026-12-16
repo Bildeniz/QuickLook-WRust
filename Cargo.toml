@@ -1,5 +1,5 @@
 [package]
-name = "quicklook-wrust"
+name = "rusty-quicklook"
 version = "0.1.0"
 description = "Native Windows file previews in Rust"
 edition = "2024"
@@ -7,10 +7,10 @@ rust-version = "1.88"
 license = "Apache-2.0"
 readme = "README.md"
 publish = false
-default-run = "quicklook-wrust"
+default-run = "rusty-quicklook"
 
 [[bin]]
-name = "quicklook-thumbnail"
+name = "rusty-quicklook-thumbnail"
 path = "src/thumbnail_worker.rs"
 
 [dependencies]

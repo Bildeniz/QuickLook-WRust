@@ -5,7 +5,7 @@ use super::{
     sandbox,
     work::{MAX_TEXT, break_long_words, decode_text, read_prefix, windows_lines},
 };
-use quicklook_wrust::{
+use rusty_quicklook::{
     cache::{CacheKey, RenderCache, Source},
     controller::RequestId,
     sdk::{self, Action, Document, Manifest},

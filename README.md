@@ -1,19 +1,21 @@
-# QuickLook-WRust
+# Rusty Quicklook
 
-<img src="assets/quicklook-wrust.png" alt="QuickLook-WRust logo" width="128" height="128">
+<img src="assets/rusty-quicklook.png" alt="Rusty Quicklook logo" width="128" height="128">
 
-QuickLook-WRust is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text, file and folder information, drive capacity and thumbnails.
+Rusty Quicklook is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text, file and folder information, drive capacity and thumbnails.
 
 The project aims to open previews faster and use less memory than QuickLook. The [roadmap](progress.md) tracks the native viewer runtime, upcoming renderers and matched performance comparisons.
 
 ## Build and run
 
+When upgrading from QuickLook-WRust, quit the previous tray app before launching Rusty Quicklook. Existing settings remain in the same folder. If startup was enabled, toggle it off and back on in the new app to register the renamed executable.
+
 Use the Microsoft C++ build tools with a Windows SDK and Rust 1.88 or later. CI pins Rust 1.100.1.
 
 ```powershell
 cargo build --release --locked
-./target/release/quicklook-wrust.exe
-./target/release/quicklook-wrust.exe --invoke 'C:/example/notes.txt'
+./target/release/rusty-quicklook.exe
+./target/release/rusty-quicklook.exe --invoke 'C:/example/notes.txt'
 ```
 
 In Explorer, select a file and press Space. Use the tray menu to choose a file, open settings, reload settings, restart or quit. The preview exposes native window controls, pin, default open and a More menu. F5 reloads, F11 toggles fullscreen, and Escape closes the active preview. Holding Space for 750 ms can close its transient preview on release.
@@ -26,7 +28,7 @@ The English preview starts with **Always on top** enabled unless your settings s
 
 External viewers are off by default. The [native plugin contract](docs/plugin-protocol.md) describes the registry, digest approvals, settings overrides and isolated worker process. The [example worker](examples/preview_worker.rs) returns a document and a line navigation action. Full image, page and media rendering belongs to the upcoming viewer milestones.
 
-Keep `quicklook-thumbnail.exe` beside `quicklook-wrust.exe` for embedded design thumbnails. This bundled worker decodes known PNG previews in CDR, FIG, KRA, PDN, PIP, PIX, Sketch, XD and XMind containers up to 32 MiB. It returns at most 512 × 512 pixels. Files without a usable preview fall back to the Windows thumbnail cache or a shell icon. Thumbnail actions in **More** include zoom, fit, inversion, copy and PNG export.
+Keep `rusty-quicklook-thumbnail.exe` beside `rusty-quicklook.exe` for embedded design thumbnails. This bundled worker decodes known PNG previews in CDR, FIG, KRA, PDN, PIP, PIX, Sketch, XD and XMind containers up to 32 MiB. It returns at most 512 × 512 pixels. Files without a usable preview fall back to the Windows thumbnail cache or a shell icon. Thumbnail actions in **More** include zoom, fit, inversion, copy and PNG export.
 
 Folder summaries count local entries and label partial totals. The scanner skips reparse points and online-only entries. **Download and preview** in **More** allows the cloud provider to fetch an online-only file for that request.
 
@@ -41,7 +43,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --release --locked --bins --example preview_worker
-pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/quicklook-wrust.exe -Worker ./target/release/examples/preview_worker.exe
+pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/rusty-quicklook.exe -Worker ./target/release/examples/preview_worker.exe
 ```
 
 The native smoke script uses a unique data directory and generated files. It checks resident commands, Unicode input paths, generation changes, fullscreen round trips, closure and shutdown without restarting an installed QuickLook. It collects application-level timing and private memory samples. Enable opt-in JSONL timing for local diagnostics by setting `QUICKLOOK_WRUST_TRACE=1` before starting the resident process. The [reference replay guide](scripts/reference-smoke.md) explains how to collect comparable upstream data in a separate test session.
@@ -58,4 +60,4 @@ QL-Win QuickLook is the behavior and benchmark reference. The [upstream analysis
 
 ## License
 
-QuickLook-WRust is licensed under the [Apache License, Version 2.0](LICENSE). Upstream QuickLook and third-party dependencies are governed by their respective licenses. Use `cargo metadata --locked --format-version 1` to inspect the declared licenses of Cargo dependencies.
+Rusty Quicklook is licensed under the [Apache License, Version 2.0](LICENSE). Upstream QuickLook and third-party dependencies are governed by their respective licenses. Use `cargo metadata --locked --format-version 1` to inspect the declared licenses of Cargo dependencies.

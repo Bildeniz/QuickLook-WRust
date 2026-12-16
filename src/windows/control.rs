@@ -1,4 +1,4 @@
-use quicklook_wrust::protocol::{MAX_FRAME, Outcome, Request};
+use rusty_quicklook::protocol::{MAX_FRAME, Outcome, Request};
 use std::{
     io::{self, ErrorKind},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
