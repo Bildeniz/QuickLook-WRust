@@ -180,6 +180,7 @@ struct WindowState {
     id: WindowId,
     request: Cell<RequestId>,
     actions: RefCell<Vec<MenuAction>>,
+    animation: Cell<usize>,
     picture: RefCell<Option<picture::Picture>>,
     online: Cell<bool>,
     thread_id: u32,
@@ -227,6 +228,7 @@ impl PreviewWindow {
                 generation: 0,
             }),
             actions: RefCell::default(),
+            animation: Cell::new(0),
             picture: RefCell::default(),
             online: Cell::new(false),
             // SAFETY: the owner of the preview is the calling thread.
@@ -292,6 +294,12 @@ impl PreviewWindow {
                 .state
                 .controls
                 .set(create_controls(hwnd, instance, window.state.labels)?);
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(
+                window.state.controls.get().art,
+                Some(picture::mouse),
+                1,
+                0,
+            );
             window.state.dpi.set(dpi_for_window(hwnd));
             apply_theme(hwnd, &window.state);
             let no_transition = i32::from(!options.show_transition);
@@ -346,12 +354,19 @@ impl PreviewWindow {
         self.state.online.get()
     }
 
-    pub fn set_picture(&self, bitmap: Option<Bitmap>, online: bool) {
+    pub fn set_picture(
+        &self,
+        bitmap: Option<Bitmap>,
+        online: bool,
+        image: Option<super::design::Image>,
+    ) {
         self.state.online.set(online);
-        let previous = self
-            .state
-            .picture
-            .replace(bitmap.and_then(picture::Picture::new));
+        let previous = self.state.picture.replace(
+            image
+                .and_then(picture::Picture::image)
+                .or_else(|| bitmap.and_then(picture::Picture::new)),
+        );
+        picture::schedule(&self.state);
         let hwnd = self.state.hwnd.get();
         if !hwnd.is_null() && (previous.is_some() || self.state.picture.borrow().is_some()) {
             // SAFETY: both children and their parent are owned by this UI thread.
@@ -417,11 +432,25 @@ impl PreviewWindow {
             },
             false,
         );
+        let heading = if picture::full(&self.state) {
+            Some(wide(
+                &format!(
+                    "{}  ·  {text}",
+                    String::from_utf16_lossy(&title[..title.len() - 1])
+                ),
+                false,
+            ))
+        } else {
+            None
+        };
         let text = wide(text, true);
         // SAFETY: the owner has live child handles and each buffer is NUL terminated.
         unsafe {
             SetWindowTextW(hwnd, title.as_ptr());
-            SetWindowTextW(controls.heading, title.as_ptr());
+            SetWindowTextW(
+                controls.heading,
+                heading.as_ref().unwrap_or(&title).as_ptr(),
+            );
             if has_picture {
                 SetWindowTextW(controls.item_name, title.as_ptr());
             }
@@ -768,6 +797,10 @@ unsafe extern "system" fn window_proc(
                     return 1;
                 }
             }
+            WM_TIMER => {
+                picture::tick(state, wparam);
+                return 0;
+            }
             WM_MOUSEWHEEL if picture::has_thumbnail(state) => {
                 let delta = (wparam >> 16) as i16;
                 if delta != 0 {
@@ -813,7 +846,7 @@ unsafe fn run_command(hwnd: HWND, state: &WindowState, command: usize) {
         SHARE => emit(state, |_| PreviewEvent::Share(request)),
         RELOAD => dispatch(Action::Reload),
         HYDRATE if state.online.get() => emit(state, |_| PreviewEvent::Hydrate(request)),
-        ZOOM_IN..=SAVE_IMAGE => picture::command(state, command),
+        ZOOM_IN..=21 => picture::command(state, command),
         30..=41 => text::command(state, command),
         FIRST_VIEWER_ACTION.. => {
             if let Some(entry) = state.actions.borrow().get(command - FIRST_VIEWER_ACTION) {
@@ -889,12 +922,29 @@ unsafe fn more_menu(hwnd: HWND, state: &WindowState) -> usize {
             append(0, ZOOM_IN, "Zoom in");
             append(0, ZOOM_OUT, "Zoom out");
             append(0, FIT, "Fit to window");
-            let inverted = state.picture.borrow().as_ref().is_some_and(|p| p.inverted);
-            append(
-                if inverted { MF_CHECKED } else { 0 },
-                INVERT,
-                "Invert colors",
-            );
+            let image = state.picture.borrow();
+            let p = image.as_ref().unwrap();
+            if picture::full(state) {
+                append(if p.light { MF_CHECKED } else { 0 }, 21, "White background");
+            }
+            if p.animated() {
+                append(
+                    0,
+                    20,
+                    if p.playing {
+                        "Pause animation"
+                    } else {
+                        "Play animation"
+                    },
+                );
+            } else {
+                let inverted = p.inverted;
+                append(
+                    if inverted { MF_CHECKED } else { 0 },
+                    INVERT,
+                    "Invert colors",
+                );
+            }
             append(0, COPY_IMAGE, "Copy image");
             append(0, SAVE_IMAGE, "Save as PNG…");
         }
@@ -1114,7 +1164,7 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             text.top,
             (text.right - text.left - px(10)).max(0),
             heading_height,
-            has_art,
+            has_art && !picture::full(state),
         );
         if has_art {
             text.top = (text.top + heading_height + px(8)).min(text.bottom);

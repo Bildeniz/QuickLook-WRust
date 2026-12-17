@@ -18,7 +18,10 @@ pub(super) fn extension(path: &Path) -> Option<&'static str> {
 }
 
 pub(super) fn load(path: &Path, size: u64, cancel: &AtomicBool) -> Option<Bitmap> {
-    let ext = extension(path)?;
+    parse(request(path, size, cancel, extension(path)?)?)
+}
+
+fn request(path: &Path, size: u64, cancel: &AtomicBool, ext: &str) -> Option<Vec<u8>> {
     if size == 0 || size > INPUT_LIMIT as u64 || cancel.load(Ordering::Acquire) {
         return None;
     }
@@ -52,7 +55,7 @@ pub(super) fn load(path: &Path, size: u64, cancel: &AtomicBool) -> Option<Bitmap
     if request.len() != size as usize + ext.len() + 1 {
         return None;
     }
-    parse(sandbox::run_thumbnail(&exe, request, cancel).ok()?)
+    sandbox::run_thumbnail(&exe, request, cancel).ok()
 }
 
 fn parse(mut bytes: Vec<u8>) -> Option<Bitmap> {
@@ -70,9 +73,138 @@ fn parse(mut bytes: Vec<u8>) -> Option<Bitmap> {
     })
 }
 
+pub(super) struct Image {
+    pub frames: Vec<(u32, Bitmap)>,
+    pub metadata: String,
+    pub loops: u32,
+    pub opaque: bool,
+}
+
+pub(super) fn image_ext(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?;
+    crate::thumbnail::IMAGES
+        .iter()
+        .copied()
+        .find(|item| item.eq_ignore_ascii_case(ext))
+}
+
+pub(super) fn image(path: &Path, size: u64, cancel: &AtomicBool) -> Option<Image> {
+    let ext = image_ext(path)?;
+    let data = request(path, size, cancel, ext)?;
+    if cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    parse_image(data, ext)
+}
+
+fn parse_image(mut bytes: Vec<u8>, ext: &str) -> Option<Image> {
+    use crate::thumbnail::*;
+    let mut data = bytes.as_slice();
+    fn read(data: &mut &[u8]) -> Option<u32> {
+        let (head, rest) = data.split_at_checked(4)?;
+        *data = rest;
+        Some(u32::from_le_bytes(head.try_into().ok()?))
+    }
+    let width = read(&mut data)?;
+    let height = read(&mut data)?;
+    let w = read(&mut data)?;
+    let h = read(&mut data)?;
+    let orientation = read(&mut data)?;
+    let n = read(&mut data)? as usize;
+    let loops = read(&mut data)?;
+    let limited = read(&mut data)?;
+    let len = image_size(width, height)?;
+    if bytes.len() > OUTPUT_LIMIT
+        || !(1..=FRAME_LIMIT).contains(&n)
+        || data.len() != n * (len + 4)
+        || !(1..=SOURCE_LIMIT).contains(&(u64::from(w) * u64::from(h)))
+        || !(1..=8).contains(&orientation)
+        || limited > 1
+    {
+        return None;
+    }
+    let mut frames = Vec::with_capacity(n);
+    if n == 1 {
+        let delay = read(&mut data)?;
+        // Keep a still image in its pipe buffer rather than allocating a second surface.
+        bytes.drain(..36);
+        frames.push((
+            delay.clamp(20, 60000),
+            Bitmap {
+                width,
+                height,
+                thumbnail: true,
+                bgra: bytes,
+            },
+        ));
+    } else {
+        for _ in 0..n {
+            let delay = read(&mut data)?;
+            let (frame, rest) = data.split_at(len);
+            frames.push((
+                delay.clamp(20, 60000),
+                Bitmap {
+                    width,
+                    height,
+                    thumbnail: true,
+                    bgra: frame.to_vec(),
+                },
+            ));
+            data = rest;
+        }
+    }
+    let opaque = frames.iter().all(|(_, bitmap)| {
+        bitmap
+            .bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
+    });
+    let mut metadata = format!(
+        "{} · {w} × {h} · EXIF orientation {orientation}",
+        ext.to_ascii_uppercase()
+    );
+    if width != w || height != h {
+        metadata.push_str(&format!(" · Preview {width} × {height}"))
+    }
+    if n > 1 {
+        metadata.push_str(&format!(" · {n} frames"))
+    }
+    if limited == 1 {
+        metadata.push_str(" · First frame only")
+    }
+    Some(Image {
+        opaque,
+        frames,
+        metadata,
+        loops,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_frames_require_an_exact_bounded_envelope() {
+        let mut bytes: Vec<_> = [1u32, 1, 1, 1, 1, 1, 0, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        bytes.extend_from_slice(&[12, 34, 56, 255]);
+        assert!(parse_image(bytes.clone(), "png").unwrap().opaque);
+        for i in 0..bytes.len() {
+            assert!(parse_image(bytes[..i].to_vec(), "png").is_none());
+        }
+        for field in [0, 1, 2, 3, 4, 5, 7] {
+            let mut bad = bytes.clone();
+            bad[field * 4..field * 4 + 4].fill(255);
+            assert!(parse_image(bad, "png").is_none());
+        }
+        bytes.push(0);
+        assert!(parse_image(bytes, "png").is_none());
+    }
 
     #[test]
     fn worker_pixels_require_exact_bounds_and_length() {

@@ -32,6 +32,7 @@ use windows_sys::Win32::Security::Cryptography::{
 const INFO: &str = "builtin.info";
 const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT: &str = "builtin.text";
+const IMAGE: &str = "builtin.image";
 const THUMBNAIL: &str = "builtin.thumbnail";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +41,7 @@ pub(super) enum Display {
     Document,
     Information,
     Thumbnail,
+    Image,
 }
 
 pub(super) struct Rendered {
@@ -74,6 +76,7 @@ impl Catalog {
     fn discover(&self) -> Result<Registry, ViewerError> {
         let mut registry = Registry::new(Arc::new(Builtin::new(INFO, "File information")))?;
         registry.register(Arc::new(Builtin::new(TEXT, "Text")))?;
+        registry.register(Arc::new(Builtin::new(IMAGE, "Image")))?;
         registry.register(Arc::new(Builtin::new(THUMBNAIL, "Thumbnail")))?;
         if !self.approvals.is_empty() {
             let bundled = std::env::current_exe()
@@ -128,6 +131,7 @@ impl Catalog {
         if file {
             for choice in &opened.eligible {
                 if choice.id != opened.choice.id
+                    && (choice.id != IMAGE || super::design::image_ext(input.path).is_some())
                     && (choice.id != THUMBNAIL || super::design::extension(input.path).is_some())
                 {
                     actions.push(MenuAction {
@@ -166,6 +170,7 @@ impl Catalog {
             TEXT => Display::Text,
             INFO => Display::Information,
             THUMBNAIL => Display::Thumbnail,
+            IMAGE => Display::Image,
             _ => Display::Document,
         };
         Rendered {
@@ -199,11 +204,19 @@ impl Builtin {
             spec: ViewerSpec {
                 id: id.into(),
                 title: title.into(),
-                priority: if id == THUMBNAIL { 0 } else { -5 },
+                priority: if matches!(id, THUMBNAIL | IMAGE) {
+                    0
+                } else {
+                    -5
+                },
                 class: ViewerClass::Builtin,
                 dependencies: vec![],
                 formats: match id {
                     TEXT => vec![Format::File],
+                    IMAGE => crate::thumbnail::IMAGES
+                        .iter()
+                        .map(|ext| Format::Extension((*ext).into()))
+                        .collect(),
                     THUMBNAIL => crate::thumbnail::FORMATS
                         .iter()
                         .map(|ext| Format::Extension((*ext).into()))

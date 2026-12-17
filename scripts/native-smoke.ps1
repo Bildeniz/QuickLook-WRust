@@ -57,6 +57,11 @@ namespace QuickLookRustSmoke
         [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr dc, int x, int y);
         [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
 
+        [DllImport("user32.dll")] private static extern bool SystemParametersInfoW(uint action, uint param, out int value, uint flags);
+        public static bool MotionEnabled() {
+            int value;
+            return SystemParametersInfoW(0x1042, 0, out value, 0) && value != 0;
+        }
         public static uint ArtworkCenter(IntPtr preview)
         {
             var child = GetDlgItem(preview, 12);
@@ -260,6 +265,61 @@ function Test-Information {
             $stream.Write($pixels, 0, $pixels.Length)
         } finally { $stream.Dispose() }
     } finally { $zip.Dispose() }
+    $png = Join-Path $run 'Square.png'
+    $svg = Join-Path $run 'Vector.svg'
+    $invalid = Join-Path $run 'Invalid.jpg'
+    [IO.File]::WriteAllBytes($png, $pixels)
+    [IO.File]::WriteAllText($svg, '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="red"/></svg>')
+    [IO.File]::WriteAllText($invalid, 'Not a JPEG')
+    foreach ($path in @($png,$svg)) {
+        Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $path))
+        Wait-Until -What "decoded $path" -Milliseconds 10000 -Condition {
+            $image = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($path))
+            [QuickLookRustSmoke.WindowProbe]::HasCenteredRedSquare($image) -and
+                [QuickLookRustSmoke.WindowProbe]::ReadContent($image).Contains('orientation')
+        }
+        $image = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, [IO.Path]::GetFileName($path))
+        [QuickLookRustSmoke.WindowProbe]::ResizePreview($image, $hostProcess.Id, 950, 500)
+        Wait-Until -What 'image canvas after resizing' -Condition {
+            [QuickLookRustSmoke.WindowProbe]::HasCenteredRedSquare($image)
+        }
+        [QuickLookRustSmoke.WindowProbe]::Command($image, $hostProcess.Id, 14)
+        Wait-Until -What 'image zoom' -Condition {
+            -not [QuickLookRustSmoke.WindowProbe]::HasCenteredRedSquare($image)
+        }
+        [QuickLookRustSmoke.WindowProbe]::Command($image, $hostProcess.Id, 16)
+        Wait-Until -What 'image fit' -Condition {
+            [QuickLookRustSmoke.WindowProbe]::HasCenteredRedSquare($image)
+        }
+    }
+    # Two 150 ms frames with red and blue palettes.
+    $gif = Join-Path $run 'Motion.gif'
+    [IO.File]::WriteAllBytes($gif, [Convert]::FromBase64String('R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQADwAAACwAAAAAAQABAAACAkQBACH5BAAPAAAALAAAAAABAAEAAAICTAEAOw=='))
+    Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $gif))
+    Wait-Until -What 'animated GIF' -Milliseconds 10000 -Condition {
+        $image = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Motion.gif')
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($image).Contains('2 frames')
+    }
+    $image = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Motion.gif')
+    if (-not [QuickLookRustSmoke.WindowProbe]::MotionEnabled()) {
+        [QuickLookRustSmoke.WindowProbe]::Command($image, $hostProcess.Id, 20)
+    }
+    foreach ($color in @(0x0000ff,0xff0000)) {
+        Wait-Until -What "GIF pixel $color" -Condition {
+            [QuickLookRustSmoke.WindowProbe]::ArtworkCenter($image) -eq $color
+        }
+    }
+    [QuickLookRustSmoke.WindowProbe]::Command($image, $hostProcess.Id, 20)
+    Start-Sleep -Milliseconds 50
+    $paused = [QuickLookRustSmoke.WindowProbe]::ArtworkCenter($image)
+    Start-Sleep -Milliseconds 180
+    if ([QuickLookRustSmoke.WindowProbe]::ArtworkCenter($image) -ne $paused) { throw 'Animation did not pause.' }
+    [QuickLookRustSmoke.WindowProbe]::Command($image, $hostProcess.Id, 20)
+    Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $invalid))
+    Wait-Until -What 'corrupt image fallback' -Milliseconds 10000 -Condition {
+        $image = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Invalid.jpg')
+        [QuickLookRustSmoke.WindowProbe]::ReadContent($image).Contains('Image unavailable')
+    }
     Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $design))
     Wait-Until -What 'a red embedded thumbnail' -Milliseconds 10000 -Condition {
         $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Preview.fig')
@@ -539,6 +599,7 @@ try {
         external_unicode_content_verified = $true
         metadata_and_thumbnail_verified = $true
         thumbnail_resize_verified = $true
+        image_canvas_verified = $true
         simultaneous_start_verified = $true
         worker_round_trip_verified = [bool]$Worker
         trace = (Join-Path $run 'preview-trace.jsonl')

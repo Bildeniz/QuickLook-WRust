@@ -2,7 +2,7 @@
 
 <img src="assets/rusty-quicklook.png" alt="Rusty Quicklook logo" width="128" height="128">
 
-Rusty Quicklook is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text, file and folder information, drive capacity and thumbnails.
+Rusty Quicklook is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text, file and folder information, drive capacity, thumbnails and images.
 
 The project aims to open previews faster and use less memory than QuickLook. The [roadmap](progress.md) tracks the native viewer runtime, upcoming renderers and matched performance comparisons.
 
@@ -26,11 +26,17 @@ A second invocation sends its command to the current per-user Windows session. T
 
 The English preview starts with **Always on top** enabled unless your settings specify `"topmost": false`. **Pin** keeps the current file in its own window. **More** offers other enabled viewers for the current file. Choosing **Reopen as File information** or **Reopen as Text** affects only that preview. F5 restores automatic viewer selection.
 
-External viewers are off by default. The [native plugin contract](docs/plugin-protocol.md) describes the registry, digest approvals, settings overrides and isolated worker process. The [example worker](examples/preview_worker.rs) returns a document and a line navigation action. Full image, page and media rendering belongs to the upcoming viewer milestones.
+External viewers are off by default. The [native plugin contract](docs/plugin-protocol.md) describes the registry, digest approvals, settings overrides and isolated worker process. The [example worker](examples/preview_worker.rs) returns a document and a line navigation action. Document pages and media playback are upcoming milestones.
 
-Keep `rusty-quicklook-thumbnail.exe` beside `rusty-quicklook.exe` for embedded design thumbnails. This bundled worker decodes known PNG previews in CDR, FIG, KRA, PDN, PIP, PIX, Sketch, XD and XMind containers up to 32 MiB. It returns at most 512 × 512 pixels. Files without a usable preview fall back to the Windows thumbnail cache or a shell icon. Thumbnail actions in **More** include zoom, fit, inversion, copy and PNG export.
+Keep `rusty-quicklook-thumbnail.exe` beside `rusty-quicklook.exe` for image previews and embedded design thumbnails. This bundled worker decodes known PNG previews in CDR, FIG, KRA, PDN, PIP, PIX, Sketch, XD and XMind containers up to 32 MiB. It returns at most 512 × 512 pixels. Files without a usable preview fall back to the Windows thumbnail cache or a shell icon. Thumbnail actions in **More** include zoom, fit, inversion, copy and PNG export.
 
 Folder summaries count local entries and label partial totals. The scanner skips reparse points and online-only entries. **Download and preview** in **More** allows the cloud provider to fetch an online-only file for that request.
+
+## Image previews
+
+The image canvas fits the preview to the window. Scroll to zoom and drag the enlarged image to pan. **More** offers fit, zoom, white background, copy and PNG export. Static images support inversion. Animations offer pause and play, and start paused when Windows client area animation is disabled. Copy and export use the current decoded frame at preview resolution.
+
+The [extension list](src/thumbnail.rs) includes JPEG, PNG, GIF, WebP, BMP, ICO, TIFF, APNG and additional raster formats. SVG rendering supports vector geometry with external resources, embedded image references and text disabled. Camera formats use an embedded JPEG when available. The caption shows dimensions, orientation and applicable frame or scaling details. Files above 32 MiB or outside the decoder budgets return to file information. Large animations may show just their first frame.
 
 ## Text previews
 

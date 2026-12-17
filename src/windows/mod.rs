@@ -440,7 +440,9 @@ impl App {
                         content.body = "Empty file".into();
                     }
                     window.ui.set_actions(request, content.actions);
-                    window.ui.set_picture(content.picture, content.online);
+                    window
+                        .ui
+                        .set_picture(content.picture, content.online, content.image);
                     if content.text {
                         window
                             .ui
@@ -765,7 +767,7 @@ impl App {
                     window.checking = false;
                     window.stamp = None;
                     window.ui.set_actions(request, Vec::new());
-                    window.ui.set_picture(None, false);
+                    window.ui.set_picture(None, false, None);
                     window.ui.set_content(&title, "Loading…");
                     if flags.topmost {
                         window.ui.set_topmost(true);

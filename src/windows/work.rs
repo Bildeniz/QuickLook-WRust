@@ -53,6 +53,7 @@ pub struct Content {
     pub stamp: Option<Stamp>,
     pub actions: Vec<MenuAction>,
     pub picture: Option<shell_art::Bitmap>,
+    pub image: Option<design::Image>,
     pub online: bool,
 }
 
@@ -494,7 +495,19 @@ fn inspect(
     let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
     let mut body = rendered.body;
     let mut picture = None;
-    if matches!(rendered.display, Display::Information | Display::Thumbnail)
+    let image = if rendered.display == Display::Image {
+        design::image(path, metadata.len(), cancel)
+    } else {
+        None
+    };
+    if let Some(image) = &image {
+        body = image.metadata.clone();
+    }
+    if image.is_none()
+        && matches!(
+            rendered.display,
+            Display::Image | Display::Information | Display::Thumbnail
+        )
         && !cancel.load(Ordering::Acquire)
     {
         body = info::describe(path, &metadata, None);
@@ -512,6 +525,9 @@ fn inspect(
         {
             body = info::describe(path, &metadata, Some(&scan));
         }
+        if rendered.display == Display::Image {
+            body.push_str("\r\n\r\nImage unavailable or exceeds preview limits.");
+        }
         if rendered.display == Display::Thumbnail && !picture.as_ref().is_some_and(|p| p.thumbnail)
         {
             body.push_str("\r\n\r\nNo thumbnail available.");
@@ -520,6 +536,7 @@ fn inspect(
     Content {
         title,
         body,
+        image,
         actions: rendered.actions,
         text: rendered.display == Display::Text,
         picture,

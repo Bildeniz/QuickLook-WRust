@@ -90,11 +90,11 @@ pub fn run(exe: &[u8], input: &[u8], cancel: &AtomicBool) -> io::Result<Vec<u8>>
             "plugin request too large",
         ));
     }
-    run_owned(exe, input.to_owned(), cancel)
+    run_owned(exe, input.to_owned(), cancel, MAX_PIPE_BYTES)
 }
 
 /// Only bundled decoders can receive this larger, owned input buffer.
-/// The output limit, job and isolation policy stay identical to plugins.
+/// Image replies get a bounded pixel budget. Plugin limits stay unchanged.
 pub(super) fn run_thumbnail(
     exe: &[u8],
     input: Vec<u8>,
@@ -106,10 +106,28 @@ pub(super) fn run_thumbnail(
             "thumbnail request too large",
         ));
     }
-    run_owned(exe, input, cancel)
+    let image = input
+        .split(|b| *b == 0)
+        .next()
+        .is_some_and(|ext| crate::thumbnail::IMAGES.iter().any(|s| s.as_bytes() == ext));
+    run_owned(
+        exe,
+        input,
+        cancel,
+        if image {
+            crate::thumbnail::OUTPUT_LIMIT
+        } else {
+            MAX_PIPE_BYTES
+        },
+    )
 }
 
-fn run_owned(exe: &[u8], input: Vec<u8>, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+fn run_owned(
+    exe: &[u8],
+    input: Vec<u8>,
+    cancel: &AtomicBool,
+    output_limit: usize,
+) -> io::Result<Vec<u8>> {
     if exe.is_empty() || exe.len() > MAX_EXECUTABLE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -152,7 +170,7 @@ fn run_owned(exe: &[u8], input: Vec<u8>, cancel: &AtomicBool) -> io::Result<Vec<
     let reader = match thread::Builder::new()
         .name("quicklook-worker-stdout".into())
         .spawn(move || {
-            let _ = read_tx.send(read_output(File::from(parent_output)));
+            let _ = read_tx.send(read_output(File::from(parent_output), output_limit));
         }) {
         Ok(reader) => reader,
         Err(error) => {
@@ -242,7 +260,7 @@ fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "preview worker cancelled")
 }
 
-fn read_output(mut pipe: File) -> io::Result<Vec<u8>> {
+fn read_output(mut pipe: File, limit: usize) -> io::Result<Vec<u8>> {
     let mut result = Vec::new();
     let mut buffer = [0; 8192];
     loop {
@@ -250,11 +268,16 @@ fn read_output(mut pipe: File) -> io::Result<Vec<u8>> {
         if count == 0 {
             return Ok(result);
         }
-        if result.len() + count > MAX_PIPE_BYTES {
+        if result.len() + count > limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "worker output exceeds its limit",
             ));
+        }
+        if result.capacity() - result.len() < count && limit > MAX_PIPE_BYTES {
+            // Avoid Vec doubling a nearly full high-resolution image buffer.
+            let next = (result.capacity().max(8192) * 2).min(limit);
+            result.reserve_exact(next - result.len());
         }
         result.extend_from_slice(&buffer[..count]);
     }

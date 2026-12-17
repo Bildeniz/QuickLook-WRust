@@ -3,6 +3,7 @@ use std::io::{self, Read, Write};
 
 #[path = "windows/embedded.rs"]
 mod embedded;
+mod raster;
 mod thumbnail;
 
 mod shell_art {
@@ -25,6 +26,12 @@ fn main() -> io::Result<()> {
     };
     let ext = std::str::from_utf8(&request[..end]).unwrap_or_default();
     let data = &request[end + 1..];
+    if data.len() <= thumbnail::INPUT_LIMIT && thumbnail::IMAGES.contains(&ext) {
+        if let Some(image) = raster::decode(data, ext) {
+            image.write(io::stdout().lock())?;
+        }
+        return Ok(());
+    }
     if !thumbnail::FORMATS.contains(&ext) || data.len() > thumbnail::INPUT_LIMIT {
         return Ok(());
     }

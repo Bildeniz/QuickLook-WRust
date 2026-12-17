@@ -269,6 +269,10 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 
 Record every code change that alters host behavior here, with the cause and the verification used.
 
+### 2026-12-17 — P4-03 native image previews
+
+The design thumbnail path only exposed small shell or embedded images. The new `builtin.image` route uses the isolated bundled decoder for full-canvas previews. Keep decoded frame limits separate from external plugin and design thumbnail budgets. A replacement disarms the previous animation and discards its surfaces. Opaque frames draw directly from the validated buffer. See [verification and limits](progress.md#p4-03-verification).
+
 ### 2026-12-16 — P4-02 native text reader
 
 The original edit control inserted line breaks into long tokens and only supported a small Unicode prefix. The text path now detects legacy encodings off the UI thread and creates a read-only system Rich Edit child on demand. Only locally generated markup reaches its formatting engine. Source control words remain literal. The native settings object accepts compatible JSON keys under `text` and defaults missing fields. See [verification and limits](progress.md#p4-02-verification).

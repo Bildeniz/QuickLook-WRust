@@ -23,6 +23,8 @@ zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2
 flate2 = "1.1.11"
 encoding_rs = "0.8.35"
 chardetng = "0.1.17"
+image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "pnm", "tga", "hdr", "qoi", "dds", "ff"] }
+resvg = { version = "0.45.1", default-features = false }
 
 [build-dependencies]
 embed-resource = "3.0.12"

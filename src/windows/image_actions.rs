@@ -31,10 +31,10 @@ use windows_sys::{
 };
 
 fn validate(width: u32, height: u32, bgra: &[u8]) -> io::Result<()> {
-    if !crate::thumbnail::valid_pixels(width, height, bgra.len()) {
+    if crate::thumbnail::image_size(width, height) != Some(bgra.len()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Invalid thumbnail size.",
+            "Invalid image size.",
         ));
     }
     Ok(())
