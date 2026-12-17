@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import statistics
+import sys
 import subprocess
 import tempfile
 import time
@@ -42,6 +43,18 @@ for name, count in [("one.pdf", 1), ("noext", 1), ("long.pdf", 200), ("locked.pd
 with wave.open(str(root / "silent.wav"), "wb") as audio:
     audio.setparams((1, 2, 16000, 0, "NONE", "NONE"))
     audio.writeframes(bytes(16000 * 2 * 10))
+
+
+if any(s in os.environ.get("CASES", "") for s in ("movie.mp4", "movie.webm", "unsupported.mp4")):
+    sys.path.append("target/viewer-fixture-tools")
+    import imageio_ffmpeg
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    for ext, codec in [("mp4","libx264"), ("webm","libvpx")]:
+        subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=480x270:duration=4:rate=10", "-c:v", codec,
+                        root / f"movie.{ext}"], check=True, timeout=20)
+    (root / "movie.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nLocal subtitle\n")
+    (root / "unsupported.mp4").write_bytes(b"bad codec" * 50)
 
 
 def command(*args):
@@ -109,11 +122,18 @@ try:
     print("private MiB, summed RSS MiB, processes", memory(), flush=True)
     for name in os.environ.get("CASES", "small.csv large.csv test.md test.html one.pdf noext long.pdf locked.pdf broken.pdf").split():
         times = []
+        cpu = host.cpu_times()
         samples = []
         for i in range(int(os.environ.get("RUNS", "1"))):
             mark = len(events()) if trace.exists() else 0
             command("--invoke", root / name)
-            need = "navigation_completed" if name.endswith((".html",".md",".pdf",".wav",".mp4",".webm")) and name not in ["broken.pdf","bad.mp4"] or name == "noext" else "content_committed"
+            need = "content_committed"
+            if name == "unsupported.mp4":
+                need = "media_failed"
+            elif name in ("silent.wav", "movie.mp4", "movie.webm"):
+                need = "media_ready"
+            elif name.endswith((".html", ".md", ".pdf")) and name != "broken.pdf" or name == "noext":
+                need = "navigation_completed"
             for _ in range(300):
                 items = events()[mark:]
                 end = next((e for e in items if e["event"] == need), None)
@@ -131,11 +151,24 @@ try:
                 capture(name)
             command("--close")
             if not end:
-                break
+                raise AssertionError(f"No {need} for {name}")
+        cost = host.cpu_times()
+        print("Host CPU ms/run", round(1000*(cost.user+cost.system-cpu.user-cpu.system)/len(times), 2))
         if times:
             print(name, need, times, "median", statistics.median(times), "p95", sorted(times)[math.ceil(len(times)*.95)-1], "max sampled", max(samples), flush=True)
+    # Interrupt an in-flight WebView and reject late completions.
+    for name in ("long.pdf", "test.md", "locked.pdf", "silent.wav"):
+        command("--invoke", root / name)
+        command("--close")
+    command("--invoke", root / "test.txt")
+    time.sleep(.8)
+    capture("recovery")
+    command("--close")
     time.sleep(5)
     print("after close", memory(), flush=True)
+    assert process.poll() is None
+    if len(host.children(recursive=True)):
+        raise AssertionError("Live child after 5 seconds")
 finally:
     if process.poll() is None:
         command("--quit")

@@ -5,6 +5,7 @@ mod document;
 mod image_actions;
 mod info;
 mod keyboard;
+mod media;
 mod preview;
 mod sandbox;
 pub mod selection;
@@ -886,6 +887,18 @@ impl App {
 
     fn preview_event(&mut self, event: PreviewEvent) {
         let result = match event {
+            PreviewEvent::MediaStatus(request, ok) => {
+                if self.controller.accepts(request)
+                    && let Some(window) = self.windows.get(&request.window)
+                {
+                    self.log(
+                        if ok { "media_ready" } else { "media_failed" },
+                        Some(request),
+                        Some(window.started.elapsed()),
+                    );
+                }
+                Ok(())
+            }
             PreviewEvent::WebReady(request) => {
                 if self.controller.accepts(request)
                     && let Some(window) = self.windows.get(&request.window)

@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' data:; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>
+:root{{color-scheme:dark;font:14px "Segoe UI";background:#111720;color:#e2e7ee}}
+body{{margin:0}}main{{height:calc(100vh - 52px);display:grid;place-items:center;overflow:hidden;background:#0c1016}}
+video{{height:100%;width:100%;min-height:0;object-fit:contain}}
+nav{{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px;flex-wrap:wrap}}
+button{{background:#283346;border:1px solid #405470;border-radius:5px;padding:7px 12px;color:inherit}}
+button:hover,button[aria-pressed=true]{{background:#245591}}
+pre{{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:16}}
+dialog{{background:#161e29;border:1px solid #405470;border-radius:8px;min-width:50%;max-width:85%}}
+#status{{position:absolute;top:8px;background:#161e29;padding:8px;border-radius:5px}}
+</style>
+<main><video id="player" controls playsinline preload="auto" poster="{poster}" src="/stream">{captions}</video><span id="status">Loading media…</span></main>
+<nav><button id="loop" aria-pressed="false">Loop</button><button id="fit">Fit</button><button id="rotate">Rotate</button><button id="info">Media info</button><button id="lyrics">Lyrics</button></nav>
+<dialog id="panel"><button onclick="panel.close()">Close</button><pre id="details">{info}</pre><pre id="words">{lyrics}</pre></dialog>
+<script>
+const p=document.querySelector('video'), label=document.querySelector('#status');
+function ready(){{
+  if(p.textTracks.length)p.textTracks[0].mode="showing";
+  if(p.videoWidth)details.textContent+="\nDimensions\t"+p.videoWidth+" × "+p.videoHeight+"\nDuration\t"+p.duration.toFixed(2)+" s";
+  if('mediaSession' in navigator){{
+    navigator.mediaSession.setActionHandler('play',()=>p.play());
+    navigator.mediaSession.setActionHandler('pause',()=>p.pause());
+    navigator.mediaSession.setActionHandler('seekto',e=>p.currentTime=e.seekTime);
+  }}
+  label.hidden=true;
+  document.title="Ready";
+  if(!p.videoWidth && !p.getAttribute('poster')){{
+    label.textContent=details.textContent; label.style.whiteSpace='pre-wrap';label.hidden=false;
+  }}
+}}
+p.onloadeddata=ready;
+p.onerror=()=>{{label.hidden=false;label.textContent="Unsupported codec or damaged media. Media info is still available.";document.title="Unavailable"}};
+if(p.error)p.onerror();else if(p.readyState>=2)ready();
+loop.onclick=()=>{{p.loop=!p.loop;loop.setAttribute('aria-pressed',p.loop)}};
+fit.onclick=()=>{{p.style.objectFit=p.style.objectFit==='cover'?'contain':'cover';fit.textContent=p.style.objectFit==='cover'?'Contain':'Fit'}};
+const timed=words.textContent.split('\n').map(line=>/^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/.exec(line))
+  .filter(Boolean).map(m=>[Number(m[1])*60+Number(m[2]),m[3]]).sort((a,b)=>a[0]-b[0]);
+if(timed.length)p.ontimeupdate=()=>{{
+  const line=timed.findLast(row=>row[0]<=p.currentTime);
+  if(line){{label.textContent=line[1];label.hidden=!line[1]}}
+}};
+let angle=0;
+rotate.onclick=()=>{{angle=(angle+90)%360;p.style.transform='rotate('+angle+'deg)';p.style.width=angle%180?'calc(100vh - 52px)':'100%';p.style.height=angle%180?'100vw':'100%'}};
+info.onclick=()=>{{details.hidden=false;words.hidden=true;panel.showModal()}};
+lyrics.hidden=!words.textContent;lyrics.onclick=()=>{{details.hidden=true;words.hidden=false;panel.showModal()}};
+</script>

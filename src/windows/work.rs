@@ -499,6 +499,23 @@ fn inspect(
     };
     let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
     let mut body = rendered.body;
+    if matches!(rendered.display, Display::Media | Display::Tags) {
+        let (body, player) = super::media::load(
+            path,
+            metadata.len(),
+            &bytes,
+            cancel,
+            rendered.display == Display::Media,
+        );
+        return Content {
+            title,
+            web: player.map(|p| Box::new(super::document::Page::Media(p))),
+            body,
+            actions: rendered.actions,
+            stamp: Some(file_stamp),
+            ..Content::default()
+        };
+    }
     if matches!(rendered.display, Display::Web | Display::Pdf) {
         let page = if rendered.display == Display::Pdf {
             if bytes.starts_with(b"%PDF-") {

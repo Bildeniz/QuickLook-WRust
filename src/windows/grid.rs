@@ -4,7 +4,7 @@ use windows_sys::Win32::UI::{Controls::*, Input::KeyboardAndMouse::*};
 type Pos = (usize, usize);
 pub(super) struct Grid {
     table: Table,
-    controls: [HWND; 5],
+    controls: [HWND; 6],
     start: Cell<Pos>,
     end: Cell<Pos>,
 }
@@ -28,7 +28,7 @@ impl PreviewWindow {
                 dwSize: size_of::<INITCOMMONCONTROLSEX>() as _,
                 dwICC: ICC_LISTVIEW_CLASSES,
             });
-            let mut children = [null_mut(); 5];
+            let mut children = [null_mut(); 6];
             for (i, (class, label, style)) in [
                 (
                     WC_LISTVIEWW,
@@ -39,6 +39,7 @@ impl PreviewWindow {
                 (w!("BUTTON"), w!("Match case"), BS_AUTOCHECKBOX as u32),
                 (w!("BUTTON"), w!("Previous"), 0),
                 (w!("BUTTON"), w!("Next"), 0),
+                (w!("STATIC"), w!(""), 0),
             ]
             .into_iter()
             .enumerate()
@@ -47,7 +48,7 @@ impl PreviewWindow {
                     0,
                     class,
                     label,
-                    WS_CHILD | WS_TABSTOP | style,
+                    WS_CHILD | if i == 5 { 0 } else { WS_TABSTOP } | style,
                     0,
                     0,
                     1,
@@ -70,13 +71,17 @@ impl PreviewWindow {
                 children[1],
                 EM_SETCUEBANNER,
                 1,
-                w!("Find in table (Ctrl+F)") as _,
+                if table.clipped {
+                    w!("Find (Ctrl+F) · Further data omitted")
+                } else {
+                    w!("Find in table (Ctrl+F)")
+                } as _,
             );
             SendMessageW(
                 list,
                 LVM_SETEXTENDEDLISTVIEWSTYLE,
                 0,
-                (LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES | LVS_EX_FULLROWSELECT) as _,
+                (LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT) as _,
             );
             for i in 0..=table.width {
                 let mut label = wide(
@@ -96,6 +101,11 @@ impl PreviewWindow {
                 SendMessageW(list, LVM_INSERTCOLUMNW, i, (&raw const col) as _);
             }
             let count = table.rows.len();
+            let status = wide(
+                &format!("{count} rows · {} columns{suffix}", table.width),
+                false,
+            );
+            SetWindowTextW(children[5], status.as_ptr());
             state.grid.replace(Some(Grid {
                 table,
                 controls: children,
@@ -103,8 +113,9 @@ impl PreviewWindow {
                 end: Cell::default(),
             }));
             ShowWindow(state.controls.get().content, SW_HIDE);
-            SendMessageW(list, LVM_SETITEMCOUNT, count, 0);
             layout(hwnd, state);
+            SendMessageW(list, LVM_SETITEMCOUNT, count, 0);
+            SendMessageW(list, LVM_ENSUREVISIBLE, 0, 0);
             for h in children {
                 ShowWindow(h, SW_SHOWNOACTIVATE);
             }
@@ -117,6 +128,10 @@ impl PreviewWindow {
 pub(super) fn close(s: &WindowState) {
     let g = s.grid.take();
     if let Some(g) = g {
+        // SAFETY: restore the standard body on the owning UI thread.
+        unsafe {
+            ShowWindow(s.controls.get().content, SW_SHOWNOACTIVATE);
+        }
         for h in g.controls {
             // SAFETY: removed from the state before synchronous destruction.
             unsafe {
@@ -137,7 +152,16 @@ pub(super) fn position(s: &WindowState, r: RECT) {
         for (i, hwnd) in c.into_iter().enumerate() {
             SendMessageW(hwnd, WM_SETFONT, s.content_font.get() as _, 0);
             if i == 0 {
-                MoveWindow(hwnd, r.left, r.top + h, w, (r.bottom - r.top - h).max(1), 1);
+                MoveWindow(
+                    hwnd,
+                    r.left,
+                    r.top + h,
+                    w,
+                    (r.bottom - r.top - 2 * h).max(1),
+                    1,
+                );
+            } else if i == 5 {
+                MoveWindow(hwnd, r.left, r.bottom - h + 3, w, h - 3, 1);
             } else if i == 1 {
                 MoveWindow(hwnd, r.left, r.top, w - 3 * b, h, 1);
             } else {
@@ -351,6 +375,14 @@ pub(super) fn notify(s: &WindowState, l: isize) -> isize {
                     CDDS_ITEMPREPAINT => return CDRF_NOTIFYSUBITEMDRAW as _,
                     stage if stage == CDDS_ITEMPREPAINT | CDDS_SUBITEM => {
                         d.nmcd.uItemState &= !CDIS_SELECTED;
+                        d.clrTextBk = s
+                            .palette
+                            .get()
+                            .map_or_else(|| GetSysColor(COLOR_WINDOW), |p| p.canvas);
+                        d.clrText = s
+                            .palette
+                            .get()
+                            .map_or_else(|| GetSysColor(COLOR_WINDOWTEXT), |p| p.text);
                         let (a, b) = g.start.get();
                         let (x, y) = g.end.get();
                         if (a.min(x)..=a.max(x)).contains(&d.nmcd.dwItemSpec)

@@ -32,6 +32,8 @@ use windows_sys::Win32::Security::Cryptography::{
 const INFO: &str = "builtin.info";
 const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT: &str = "builtin.text";
+const MEDIA: &str = "builtin.media";
+const TAGS: &str = "builtin.mediainfo";
 const PDF: &str = "builtin.pdf";
 const WEB: &str = "builtin.web";
 const TABLE: &str = "builtin.table";
@@ -46,6 +48,8 @@ pub(super) enum Display {
     Information,
     Thumbnail,
     Image,
+    Media,
+    Tags,
     Pdf,
     Web,
     Table,
@@ -84,6 +88,8 @@ impl Catalog {
     fn discover(&self) -> Result<Registry, ViewerError> {
         let mut registry = Registry::new(Arc::new(Builtin::new(INFO, "File information")))?;
         registry.register(Arc::new(Builtin::new(TEXT, "Text")))?;
+        registry.register(Arc::new(Builtin::new(MEDIA, "Media player")))?;
+        registry.register(Arc::new(Builtin::new(TAGS, "Media information")))?;
         registry.register(Arc::new(Builtin::new(PDF, "PDF")))?;
         registry.register(Arc::new(Builtin::new(WEB, "Document")))?;
         registry.register(Arc::new(Builtin::new(TABLE, "Table")))?;
@@ -143,6 +149,8 @@ impl Catalog {
         if file {
             for choice in &opened.eligible {
                 if choice.id != opened.choice.id
+                    && (!matches!(choice.id.as_str(), MEDIA | TAGS)
+                        || super::media::mime(input.path, input.prefix).is_some())
                     && (choice.id != PDF
                         || super::document::matches(input.path, &["pdf"])
                         || input.prefix.starts_with(b"%PDF"))
@@ -199,6 +207,8 @@ impl Catalog {
             INFO => Display::Information,
             THUMBNAIL => Display::Thumbnail,
             IMAGE => Display::Image,
+            MEDIA => Display::Media,
+            TAGS => Display::Tags,
             PDF => Display::Pdf,
             WEB => Display::Web,
             TABLE => Display::Table,
@@ -236,7 +246,11 @@ impl Builtin {
             spec: ViewerSpec {
                 id: id.into(),
                 title: title.into(),
-                priority: if id == PDF {
+                priority: if id == MEDIA {
+                    -3
+                } else if id == TAGS {
+                    i32::MIN
+                } else if id == PDF {
                     -1
                 } else if matches!(id, THUMBNAIL | IMAGE | TABLE | WEB) {
                     0
@@ -254,7 +268,7 @@ impl Builtin {
                         .iter()
                         .map(|s| Format::Extension((*s).into()))
                         .collect(),
-                    PDF | TEXT => vec![Format::File],
+                    MEDIA | TAGS | PDF | TEXT => vec![Format::File],
                     ARCHIVE => rusty_quicklook::archive::FORMATS
                         .iter()
                         .map(|s| Format::Extension((*s).into()))
@@ -282,6 +296,18 @@ impl Viewer for Builtin {
     }
 
     fn probe(&self, probe: &Probe<'_>) -> Result<bool, ViewerError> {
+        if self.spec.id == TAGS {
+            return Ok(false);
+        }
+        if self.spec.id == MEDIA {
+            return Ok(super::media::mime(
+                Path::new(probe.name()),
+                probe
+                    .bytes(0, probe.available_bytes().min(32))
+                    .unwrap_or_default(),
+            )
+            .is_some());
+        }
         if self.spec.id == PDF {
             return Ok(probe.bytes(0, 4) == Some(b"%PDF")
                 || super::document::matches(Path::new(probe.name()), &["pdf"]));
@@ -554,6 +580,8 @@ mod tests {
             ("a.md", "# doc", Display::Web),
             ("unknown", "%PDF-1.7", Display::Pdf),
             ("bad.pdf", "bad", Display::Pdf),
+            ("movie.mp4", "demo", Display::Media),
+            ("unknown", "RIFFxxxxWAVE", Display::Media),
         ] {
             let input = ViewerInput {
                 path: Path::new(name),
@@ -571,6 +599,24 @@ mod tests {
                 Arc::new(AtomicBool::new(false)),
             );
             assert_eq!(rendered.display, expected, "{name}");
+            if expected == Display::Media {
+                assert!(
+                    rendered
+                        .actions
+                        .iter()
+                        .any(|a| a.label == "Reopen as Media information")
+                );
+                let named = catalog.render(
+                    RequestId {
+                        window: 1,
+                        generation: 2,
+                    },
+                    input,
+                    Some(TAGS),
+                    Arc::new(AtomicBool::new(false)),
+                );
+                assert_eq!(named.display, Display::Tags);
+            }
             if expected == Display::Table {
                 assert!(rendered.actions.iter().any(|a| a.label == "Reopen as Text"));
             }

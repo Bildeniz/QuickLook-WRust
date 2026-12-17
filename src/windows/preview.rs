@@ -123,6 +123,7 @@ pub type WindowId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewEvent {
+    MediaStatus(RequestId, bool),
     External(RequestId, String),
     WebReady(RequestId),
     TextOptions(RequestId, TextSettings),
@@ -427,7 +428,12 @@ impl PreviewWindow {
     }
 
     pub fn set_content(&self, title: &str, text: &str) {
-        self.state.web.take();
+        if self.state.web.take().is_some() {
+            // SAFETY: restore the fallback before handing the window to another viewer.
+            unsafe {
+                ShowWindow(self.state.controls.get().content, SW_SHOWNOACTIVATE);
+            }
+        }
         grid::close(&self.state);
         archive_list::close(&self.state);
         text::close(&self.state);
@@ -620,6 +626,7 @@ impl PreviewWindow {
 
 impl Drop for PreviewWindow {
     fn drop(&mut self) {
+        self.state.web.take();
         let hwnd = self.state.hwnd.get();
         if !hwnd.is_null() {
             // SAFETY: Rc makes this type thread-local. The state outlives the synchronous
@@ -795,7 +802,9 @@ unsafe extern "system" fn window_proc(
                         brush
                     }) as LRESULT;
                 }
-                if (lparam as HWND == controls.content || lparam as HWND == controls.item_name)
+                if (lparam as HWND == controls.content
+                    || lparam as HWND == controls.item_name
+                    || GetDlgCtrlID(lparam as HWND) == 65)
                     && let Some(palette) = state.palette.get()
                 {
                     SetBkColor(dc, palette.canvas);

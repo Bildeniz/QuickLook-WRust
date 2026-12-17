@@ -47,13 +47,39 @@ impl Session {
             c.SetBounds(self.bounds.get())?;
             let v = c.CoreWebView2()?;
             let settings = v.Settings()?;
-            settings.SetIsScriptEnabled(false)?;
+            let player = matches!(page, Page::Media(_));
+            settings.SetIsScriptEnabled(player)?;
             settings.SetAreDevToolsEnabled(false)?;
             settings.SetAreDefaultContextMenusEnabled(false)?;
             settings.SetIsWebMessageEnabled(false)?;
             settings.SetAreHostObjectsAllowed(false)?;
             settings.SetAreDefaultScriptDialogsEnabled(false)?;
             let mut token = 0;
+            if player {
+                let weak = Rc::downgrade(self);
+                v.add_DocumentTitleChanged(
+                    &DocumentTitleChangedEventHandler::create(Box::new(move |view, _| {
+                        if let Some(v) = view
+                            && let Some(s) = weak.upgrade()
+                            && let Some(state) = s.owner.upgrade()
+                        {
+                            let mut text = PWSTR::null();
+                            v.DocumentTitle(&mut text)?;
+                            match take_pwstr(text).as_str() {
+                                "Ready" => {
+                                    emit(&state, |_| PreviewEvent::MediaStatus(s.request, true))
+                                }
+                                "Unavailable" => {
+                                    emit(&state, |_| PreviewEvent::MediaStatus(s.request, false))
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+            }
             v.add_NewWindowRequested(
                 &NewWindowRequestedEventHandler::create(Box::new(|_, a| {
                     if let Some(a) = a {
@@ -64,6 +90,10 @@ impl Session {
                 &mut token,
             )?;
             let (target, mime) = match &page {
+                Page::Media(_) => (
+                    "https://preview.invalid/player.html",
+                    "text/html; charset=utf-8",
+                ),
                 Page::Html(_) => (
                     "https://preview.invalid/document.html",
                     "text/html; charset=utf-8",
@@ -72,7 +102,13 @@ impl Session {
             };
             {
                 use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStreamOnFileEx};
+                let mut media = None;
                 let stream = match page {
+                    Page::Media(p) => {
+                        media = Some((p.path, p.len, p.mime));
+                        SHCreateMemStream(Some(p.html.as_bytes()))
+                            .ok_or_else(windows::core::Error::from_thread)?
+                    }
                     Page::Html(html) => SHCreateMemStream(Some(html.as_bytes()))
                         .ok_or_else(windows::core::Error::from_thread)?,
                     Page::Pdf(path) => SHCreateStreamOnFileEx(
@@ -93,7 +129,12 @@ impl Session {
                             let req = a.Request()?;
                             let mut uri = PWSTR::null();
                             req.Uri(&mut uri)?;
-                            let response = if take_pwstr(uri) == target {
+                            let uri = take_pwstr(uri);
+                            let response = if uri == "https://preview.invalid/stream"
+                                && let Some((path, len, kind)) = &media
+                            {
+                                media_response(&env, &req, path, *len, kind)?
+                            } else if uri == target {
                                 env.CreateWebResourceResponse(
                                     &stream,
                                     200,
@@ -285,5 +326,63 @@ pub(super) fn confirm(parent: HWND, u: String) {
                 SW_SHOWNORMAL,
             );
         }
+    }
+}
+
+/// Pass a seekable file stream to WebView2, including the offset for a seek.
+/// No media payload is buffered in the host.
+fn media_response(
+    env: &ICoreWebView2Environment,
+    req: &ICoreWebView2WebResourceRequest,
+    path: &std::path::Path,
+    len: u64,
+    kind: &str,
+) -> WinResult<ICoreWebView2WebResourceResponse> {
+    use windows::Win32::{System::Com::STREAM_SEEK_SET, UI::Shell::SHCreateStreamOnFileEx};
+    // SAFETY: all COM objects are used on the preview STA. Each response owns
+    // a separate read-only stream, so seeks cannot disturb a previous request.
+    unsafe {
+        let headers = req.Headers()?;
+        let mut range = PWSTR::null();
+        let start = if headers
+            .GetHeader(&HSTRING::from("Range"), &mut range)
+            .is_ok()
+        {
+            let header = take_pwstr(range);
+            let Some(n) = header
+                .strip_prefix("bytes=")
+                .and_then(|v| v.split_once('-'))
+                .and_then(|(v, _)| v.parse::<u64>().ok())
+                .filter(|v| *v < len)
+            else {
+                return env.CreateWebResourceResponse(
+                    None,
+                    416,
+                    &HSTRING::from("Range Not Satisfiable"),
+                    &HSTRING::from(format!("Content-Range: bytes */{len}")),
+                );
+            };
+            Some(n)
+        } else {
+            None
+        };
+        let mut fields = format!(
+            "Content-Type: {kind}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nContent-Length: {}",
+            len - start.unwrap_or(0)
+        );
+        let file = SHCreateStreamOnFileEx(&HSTRING::from(path.as_os_str()), 0x40, 0, false, None)?;
+        let (status, reason) = if let Some(n) = start {
+            file.Seek(n as i64, STREAM_SEEK_SET, None)?;
+            fields.push_str(&format!("\r\nContent-Range: bytes {n}-{}/{len}", len - 1));
+            (206, "Partial Content")
+        } else {
+            (200, "OK")
+        };
+        env.CreateWebResourceResponse(
+            &file,
+            status,
+            &HSTRING::from(reason),
+            &HSTRING::from(fields),
+        )
     }
 }
