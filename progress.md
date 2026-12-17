@@ -250,6 +250,15 @@ Dependencies are P3 content and dispatch, the P4 basic renderer types, and platf
 - [ ] **P7-04 — Implement channel-aware update checks.** Keep check timing configurable. Handle offline mode, software version ordering, stable versus preview channels, ignored releases, retries, HTTP timeouts, signature/checksum validation, and switching between managed and manual updates. Use the install channel's lifecycle and enforce rollout/rollback rules appropriate to it. Pass with offline/error/timeout, current/older/newer versions, invalid update metadata, failed installation, rollback and clean relaunch.
 - [ ] **P7-05 — Add CI and release artifact controls.** Run locked builds, platform checks, package staging validation, SBOM, license and third-party notices, installer smoke tests and symbol handling. Pass when a tagged candidate is traceable to its commit, build inputs and test results, signing logs and worker jobs exclude credentials and all artifacts can be verified on a fresh machine.
 
+- [ ] **P7-06 — Show a one-time welcome tour on first launch.** Present a short, English-first slide window on the first interactive launch. Defer it during sign-in startup and direct preview requests so it never covers a requested preview. Use local illustrations and show only features available in the installed build.
+  1. **Welcome to Rusty Quicklook** — Show where to find the tray icon and how to select a file in Explorer and press Space.
+  2. **Browse files** — Demonstrate arrow-key navigation, Space or Escape to close, and Enter to open the file.
+  3. **Keep a preview visible** — Explain Pin and Always on top separately, then show fullscreen and restore with F11.
+  4. **Explore previews** — Demonstrate image zoom and pan, text wrapping, archive navigation and contextual actions in More.
+  5. **Make it yours** — Show tray preferences, startup options and where to reopen the tour.
+  - Provide Back, Next, Skip and Finish, a slide counter, keyboard navigation, accessible names and reduced-motion support. Persist dismissal on Skip, Finish, Escape or window close. Restarts and updates must preserve the flag. Allow manual replay from the tray through **Show welcome tour** without resetting it.
+  - Verify first-run behavior, dismissal, replay and upgrade persistence in P8. Load tour assets on demand, release them on close and measure first-run cost separately from ordinary startup and preview latency.
+
 ## P8 — Verify parity, performance and reliability
 
 - [ ] **P8-01 — Run the full platform matrix.** Cover supported Windows builds, x64 and ARM64, channel, shell provider, theme/language and multi-monitor examples. Representative smoke tests can run in CI. Shell/focus integrations and native ARM64 require environment-specific evidence. Pass when each supported combination has a passing observation and conditional support is published.
