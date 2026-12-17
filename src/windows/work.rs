@@ -54,6 +54,7 @@ pub struct Content {
     pub actions: Vec<MenuAction>,
     pub picture: Option<shell_art::Bitmap>,
     pub image: Option<design::Image>,
+    pub table: Option<Box<super::table::Table>>,
     pub archive: Option<Box<super::archive::Tree>>,
     pub online: bool,
 }
@@ -497,6 +498,17 @@ fn inspect(
     };
     let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
     let mut body = rendered.body;
+    if rendered.display == Display::Table {
+        let table = super::table::load(path, metadata.len(), cancel);
+        return Content {
+            title,
+            table: table.map(Box::new),
+            body: "Table unavailable. Reopen as Text to inspect the source.".into(),
+            actions: rendered.actions,
+            stamp: Some(file_stamp),
+            ..Content::default()
+        };
+    }
     if rendered.display == Display::Archive {
         progress("Reading archive…".into());
         let result = super::archive::load(path, metadata.len(), cancel);
@@ -560,6 +572,7 @@ fn inspect(
         title,
         body,
         image,
+        table: None,
         archive: None,
         actions: rendered.actions,
         text: rendered.display == Display::Text,

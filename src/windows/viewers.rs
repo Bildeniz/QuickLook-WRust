@@ -32,6 +32,7 @@ use windows_sys::Win32::Security::Cryptography::{
 const INFO: &str = "builtin.info";
 const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT: &str = "builtin.text";
+const TABLE: &str = "builtin.table";
 const ARCHIVE: &str = "builtin.archive";
 const IMAGE: &str = "builtin.image";
 const THUMBNAIL: &str = "builtin.thumbnail";
@@ -43,6 +44,7 @@ pub(super) enum Display {
     Information,
     Thumbnail,
     Image,
+    Table,
     Archive,
 }
 
@@ -78,6 +80,7 @@ impl Catalog {
     fn discover(&self) -> Result<Registry, ViewerError> {
         let mut registry = Registry::new(Arc::new(Builtin::new(INFO, "File information")))?;
         registry.register(Arc::new(Builtin::new(TEXT, "Text")))?;
+        registry.register(Arc::new(Builtin::new(TABLE, "Table")))?;
         registry.register(Arc::new(Builtin::new(ARCHIVE, "Archive")))?;
         registry.register(Arc::new(Builtin::new(IMAGE, "Image")))?;
         registry.register(Arc::new(Builtin::new(THUMBNAIL, "Thumbnail")))?;
@@ -134,6 +137,16 @@ impl Catalog {
         if file {
             for choice in &opened.eligible {
                 if choice.id != opened.choice.id
+                    && (choice.id != TABLE
+                        || input
+                            .path
+                            .extension()
+                            .and_then(|v| v.to_str())
+                            .is_some_and(|v| {
+                                ["csv", "tsv", "psv"]
+                                    .iter()
+                                    .any(|e| v.eq_ignore_ascii_case(e))
+                            }))
                     && (choice.id != ARCHIVE || super::archive::extension(input.path).is_some())
                     && (choice.id != IMAGE || super::design::image_ext(input.path).is_some())
                     && (choice.id != THUMBNAIL || super::design::extension(input.path).is_some())
@@ -175,6 +188,7 @@ impl Catalog {
             INFO => Display::Information,
             THUMBNAIL => Display::Thumbnail,
             IMAGE => Display::Image,
+            TABLE => Display::Table,
             ARCHIVE => Display::Archive,
             _ => Display::Document,
         };
@@ -209,7 +223,7 @@ impl Builtin {
             spec: ViewerSpec {
                 id: id.into(),
                 title: title.into(),
-                priority: if matches!(id, THUMBNAIL | IMAGE) {
+                priority: if matches!(id, THUMBNAIL | IMAGE | TABLE) {
                     0
                 } else {
                     -5
@@ -217,6 +231,10 @@ impl Builtin {
                 class: ViewerClass::Builtin,
                 dependencies: vec![],
                 formats: match id {
+                    TABLE => ["csv", "tsv", "psv"]
+                        .into_iter()
+                        .map(|s| Format::Extension(s.into()))
+                        .collect(),
                     TEXT => vec![Format::File],
                     ARCHIVE => rusty_quicklook::archive::FORMATS
                         .iter()

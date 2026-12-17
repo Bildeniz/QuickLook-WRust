@@ -41,6 +41,8 @@ use windows_sys::w;
 
 #[path = "archive_list.rs"]
 mod archive_list;
+#[path = "grid.rs"]
+mod grid;
 #[path = "locale.rs"]
 mod locale;
 #[path = "picture.rs"]
@@ -190,6 +192,7 @@ struct WindowState {
     options: Cell<PreviewOptions>,
     labels: &'static Labels,
     hwnd: Cell<HWND>,
+    grid: RefCell<Option<grid::Grid>>,
     browser: RefCell<Option<archive_list::Browser>>,
     reader: RefCell<Option<text::Reader>>,
     controls: Cell<Controls>,
@@ -240,6 +243,7 @@ impl PreviewWindow {
             options: Cell::new(options),
             labels: Labels::current(),
             hwnd: Cell::new(null_mut()),
+            grid: RefCell::new(None),
             browser: RefCell::new(None),
             reader: RefCell::new(None),
             controls: Cell::new(Controls::default()),
@@ -414,6 +418,7 @@ impl PreviewWindow {
     }
 
     pub fn set_content(&self, title: &str, text: &str) {
+        grid::close(&self.state);
         archive_list::close(&self.state);
         text::close(&self.state);
         let hwnd = self.state.hwnd.get();
@@ -623,7 +628,7 @@ pub fn translate_dialog_message(message: &MSG) -> bool {
     // check confines IsDialogMessageW to windows that use this layout.
     unsafe {
         if message.wParam != VK_TAB as usize {
-            return text::shortcut(message);
+            return grid::shortcut(message) || text::shortcut(message);
         }
         let root = GetAncestor(message.hwnd, GA_ROOT);
         let mut name = [0u16; 64];
@@ -791,6 +796,7 @@ unsafe extern "system" fn window_proc(
                     }
                 }
             }
+            WM_NOTIFY if lparam != 0 && wparam == 60 => return grid::notify(state, lparam),
             WM_NOTIFY if lparam != 0 && archive_list::notify(state, lparam) => return 0,
             WM_DRAWITEM if lparam != 0 => {
                 let item = &*(lparam as *const DRAWITEMSTRUCT);
@@ -816,6 +822,10 @@ unsafe extern "system" fn window_proc(
             }
             WM_COMMAND if lparam != 0 && wparam >> 16 == BN_CLICKED as usize => {
                 let command = wparam & 0xffff;
+                if command == 63 || command == 64 {
+                    grid::find(state, command == 63);
+                    return 0;
+                }
                 if command == MORE {
                     let request = state.request.get();
                     let choice = more_menu(hwnd, state);
@@ -1190,6 +1200,7 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             text.bottom - text.top,
             1,
         );
+        grid::position(state, text);
         archive_list::position(state, text);
         text::position(state, text);
         update_information_scroll(state);

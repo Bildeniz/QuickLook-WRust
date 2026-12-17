@@ -9,6 +9,7 @@ mod sandbox;
 pub mod selection;
 mod share;
 mod shell_art;
+mod table;
 mod tray;
 mod viewers;
 mod work;
@@ -444,7 +445,9 @@ impl App {
                     window
                         .ui
                         .set_picture(content.picture, content.online, content.image);
-                    if let Some(tree) = content.archive {
+                    if let Some(table) = content.table {
+                        window.ui.set_table(&content.title, *table);
+                    } else if let Some(tree) = content.archive {
                         window.ui.set_archive(&content.title, *tree);
                     } else if content.text {
                         window
