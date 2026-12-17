@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+from email.message import EmailMessage
 import statistics
 import sys
 import subprocess
@@ -30,6 +31,13 @@ env = dict(os.environ, QUICKLOOK_WRUST_DATA_DIR=str(root), QUICKLOOK_WRUST_TRACE
 (root / "broken.pdf").write_bytes(b"BAD")
 (root / "bad.mp4").write_bytes(b"not playable")
 Image.new("RGB", (220, 160), "blue").save(root / "scan.png")
+(root / "test.mermaid").write_text("flowchart LR\n  Input --> Preview\n  Preview --> Close\n")
+(root / "test.adoc").write_text("= AsciiDoc\n\n== Notes\n\n[source,rust]\n----\nfn main() {}\n----\n")
+(root / "test.rst").write_text("Documentation\n=============\n\n.. code-block:: rust\n\n   fn main() {}\n")
+mail = EmailMessage()
+mail.set_content('<h1>Offline archive</h1><img src="cid:local">', subtype="html")
+mail.add_related((root / "scan.png").read_bytes(), "image", "png", cid="<local>")
+(root / "test.mht").write_bytes(mail.as_bytes())
 for name, count in [("one.pdf", 1), ("noext", 1), ("long.pdf", 200), ("locked.pdf", 1)]:
     doc = canvas.Canvas(str(root / name), encrypt="sample" if name.startswith("locked") else None)
     for i in range(count):
@@ -132,7 +140,7 @@ try:
                 need = "media_failed"
             elif name in ("silent.wav", "movie.mp4", "movie.webm"):
                 need = "media_ready"
-            elif name.endswith((".html", ".md", ".pdf")) and name != "broken.pdf" or name == "noext":
+            elif name.endswith((".html", ".md", ".pdf", ".mermaid", ".adoc", ".rst", ".mht")) and name != "broken.pdf" or name == "noext":
                 need = "navigation_completed"
             for _ in range(300):
                 items = events()[mark:]

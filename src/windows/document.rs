@@ -146,7 +146,10 @@ fn asset(dir: &Path, v: &str, budget: &AtomicUsize, cancel: &AtomicBool) -> Opti
         })
         .ok()?;
     let bytes = read_prefix(&path, len, cancel).ok()?;
-    let mime = match image::guess_format(&bytes).ok()? {
+    raster(&bytes)
+}
+fn raster(bytes: &[u8]) -> Option<String> {
+    let mime = match image::guess_format(bytes).ok()? {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpeg",
         image::ImageFormat::Gif => "gif",
@@ -158,15 +161,29 @@ fn asset(dir: &Path, v: &str, budget: &AtomicUsize, cancel: &AtomicBool) -> Opti
         STANDARD.encode(bytes)
     ))
 }
+type Assets = std::collections::HashMap<String, String>;
+#[cfg(test)]
 fn clean(raw: &str, path: &Path, cancel: Arc<AtomicBool>) -> String {
+    sanitize(raw, path, cancel, Assets::new())
+}
+fn sanitize(raw: &str, path: &Path, cancel: Arc<AtomicBool>, assets: Assets) -> String {
     let dir = path.parent().and_then(|p| p.canonicalize().ok());
     let budget = AtomicUsize::new(650000);
     let mut b = ammonia::Builder::default();
     b.add_tags(["details", "summary"])
         .add_generic_attributes(["id"])
-        .url_schemes(["http", "https"].into_iter().collect())
+        .url_schemes(["http", "https", "cid"].into_iter().collect())
         .attribute_filter(move |tag, attr, value| {
             if tag == "img" && attr == "src" {
+                if let Some(image) = assets.get(value) {
+                    #[allow(deprecated)]
+                    budget
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+                            b.checked_sub(image.len())
+                        })
+                        .ok()?;
+                    return Some(Cow::Owned(image.clone()));
+                }
                 return asset(dir.as_ref()?, value, &budget, &cancel).map(Cow::Owned);
             }
             if attr == "href"
@@ -191,11 +208,23 @@ pub fn load(path: &Path, len: u64, cancel: &Arc<AtomicBool>) -> Result<Page, &'s
     if cancel.load(Ordering::Relaxed) {
         return Err(fail);
     }
+    let mut assets = Assets::new();
     let raw = if matches(path, &["mht", "mhtml"]) {
-        mail_parser::MessageParser::default()
+        use mail_parser::MimeHeaders;
+        let message = mail_parser::MessageParser::default()
             .parse(&data)
-            .and_then(|m| m.body_html(0).map(|v| v.into_owned()))
-            .ok_or(fail)?
+            .ok_or(fail)?;
+        for part in message.attachments().take(64) {
+            if let Some(src) = raster(part.contents()) {
+                if let Some(cid) = part.content_id() {
+                    assets.insert(format!("cid:{cid}"), src.clone());
+                }
+                if let Some(url) = part.content_location() {
+                    assets.insert(url.into(), src);
+                }
+            }
+        }
+        message.body_html(0).map(|s| s.into_owned()).ok_or(fail)?
     } else {
         let s = decode_text(&data, false).ok_or(fail)?.replace("\r\n", "\n");
         if matches(path, &["html", "htm"]) {
@@ -215,18 +244,11 @@ pub fn load(path: &Path, len: u64, cancel: &Arc<AtomicBool>) -> Result<Page, &'s
             markdown(&notebook(&s).ok_or(fail)?)
         } else if matches(
             path,
-            &[
-                "asc",
-                "ad",
-                "adoc",
-                "asciidoc",
-                "rst",
-                "restructuredtext",
-                "mermaid",
-            ],
-        ) || matches(path, &["mmd"]) && s.trim_start().starts_with("graph ")
-        {
-            format!("<pre>{}</pre>", escape(&s))
+            &["adoc", "asc", "asciidoc", "ad", "rst", "restructuredtext"],
+        ) {
+            markdown(&outline(&s, matches(path, &["rst", "restructuredtext"])))
+        } else if matches(path, &["mermaid"]) || matches(path, &["mmd"]) && diagram_source(&s) {
+            return Ok(Page::Html(diagram(&s)));
         } else {
             markdown(&s)
         }
@@ -234,7 +256,7 @@ pub fn load(path: &Path, len: u64, cancel: &Arc<AtomicBool>) -> Result<Page, &'s
     if raw.len() > 1900000 || cancel.load(Ordering::Relaxed) {
         return Err(fail);
     }
-    let html = clean(&raw, path, cancel.clone());
+    let html = sanitize(&raw, path, cancel.clone(), assets);
     if html.len() > 1900000 {
         return Err(fail);
     }
@@ -283,4 +305,131 @@ fn embedded_local_asset() {
     );
     std::fs::remove_file(path).unwrap();
     assert!(html.contains("data:image/png;base64,"));
+}
+
+/// Common headings, images and code blocks. No external directives execute.
+fn outline(input: &str, rst: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let mut lines = input.lines().peekable();
+    let mut fence = false;
+    while let Some(line) = lines.next() {
+        if !rst && line == "----" {
+            fence = !fence;
+            out.push_str("\n~~~\n");
+            continue;
+        }
+        if rst {
+            if let Some(next) = lines.peek()
+                && let Some(c) = next.chars().next()
+                && "=-~^".contains(c)
+                && next.len() >= 3
+                && next.chars().all(|v| v == c)
+                && !line.trim().is_empty()
+            {
+                let _ = writeln!(
+                    out,
+                    "{} {line}",
+                    match c {
+                        '=' => "#",
+                        '-' => "##",
+                        '~' => "###",
+                        _ => "####",
+                    }
+                );
+                lines.next();
+                continue;
+            }
+            if let Some(lang) = line.strip_prefix(".. code-block::") {
+                let _ = writeln!(out, "\n~~~{}", lang.trim());
+                while let Some(v) = lines.next_if(|l| l.trim().is_empty() || l.starts_with(' ')) {
+                    let _ = writeln!(out, "{}", v.strip_prefix("   ").unwrap_or(v));
+                }
+                out.push_str("~~~\n");
+                continue;
+            }
+            if let Some(img) = line.strip_prefix(".. image:: ") {
+                let _ = writeln!(out, "![]({img})");
+                continue;
+            }
+        } else if !fence {
+            if let Some((prefix, title)) = line.split_once(' ')
+                && (1..=6).contains(&prefix.len())
+                && prefix.bytes().all(|v| v == b'=')
+            {
+                let _ = writeln!(out, "{} {title}", "#".repeat(prefix.len()));
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("image::")
+                && let Some((src, _)) = rest.split_once('[')
+            {
+                let _ = writeln!(out, "![]({src})");
+                continue;
+            }
+            if line.starts_with("[source,") && line.ends_with(']') {
+                continue;
+            }
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    out
+}
+fn diagram_source(input: &str) -> bool {
+    input
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("%%"))
+        .is_some_and(|l| {
+            [
+                "graph ",
+                "flowchart ",
+                "sequenceDiagram",
+                "classDiagram",
+                "stateDiagram",
+                "erDiagram",
+                "gantt",
+                "pie ",
+                "mindmap",
+                "journey",
+                "gitGraph",
+                "timeline",
+                "quadrantChart",
+            ]
+            .iter()
+            .any(|prefix| l.starts_with(prefix))
+        })
+}
+fn diagram(s: &str) -> String {
+    // Generated SVG is an image, never an active HTML document.
+    let body = if s.len() <= 8192
+        && s.lines().count() <= 128
+        && s.matches('>').count() <= 200
+        && let Ok(Ok(svg)) = std::panic::catch_unwind(|| mermaid_rs_renderer::render(s))
+        && svg.len() <= 1024 * 1024
+    {
+        format!(
+            "<img alt=\"Diagram\" style=\"max-width:100%\" src=\"data:image/svg+xml;base64,{}\">",
+            STANDARD.encode(svg)
+        )
+    } else {
+        format!(
+            "<p>Diagram unavailable. Showing source.</p><pre>{}</pre>",
+            escape(s)
+        )
+    };
+    format!(
+        "<!doctype html><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">{body}"
+    )
+}
+#[test]
+fn document_dialects() {
+    assert!(outline("== Notes\n----\nx\n----", false).contains("## Notes"));
+    assert!(
+        outline("Notes\n=====\n.. code-block:: rust\n   fn demo()", true)
+            .contains("# Notes\n\n~~~rust")
+    );
+    assert!(!diagram_source("# Title"));
+    let source = "flowchart LR\n A --> B";
+    assert!(diagram_source(source));
+    assert!(diagram(source).contains("data:image/svg+xml"));
 }
