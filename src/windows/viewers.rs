@@ -32,6 +32,7 @@ use windows_sys::Win32::Security::Cryptography::{
 const INFO: &str = "builtin.info";
 const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT: &str = "builtin.text";
+const WEB: &str = "builtin.web";
 const TABLE: &str = "builtin.table";
 const ARCHIVE: &str = "builtin.archive";
 const IMAGE: &str = "builtin.image";
@@ -44,6 +45,7 @@ pub(super) enum Display {
     Information,
     Thumbnail,
     Image,
+    Web,
     Table,
     Archive,
 }
@@ -80,6 +82,7 @@ impl Catalog {
     fn discover(&self) -> Result<Registry, ViewerError> {
         let mut registry = Registry::new(Arc::new(Builtin::new(INFO, "File information")))?;
         registry.register(Arc::new(Builtin::new(TEXT, "Text")))?;
+        registry.register(Arc::new(Builtin::new(WEB, "Document")))?;
         registry.register(Arc::new(Builtin::new(TABLE, "Table")))?;
         registry.register(Arc::new(Builtin::new(ARCHIVE, "Archive")))?;
         registry.register(Arc::new(Builtin::new(IMAGE, "Image")))?;
@@ -137,6 +140,8 @@ impl Catalog {
         if file {
             for choice in &opened.eligible {
                 if choice.id != opened.choice.id
+                    && (choice.id != WEB
+                        || super::document::matches(input.path, super::document::EXT))
                     && (choice.id != TABLE
                         || input
                             .path
@@ -188,6 +193,7 @@ impl Catalog {
             INFO => Display::Information,
             THUMBNAIL => Display::Thumbnail,
             IMAGE => Display::Image,
+            WEB => Display::Web,
             TABLE => Display::Table,
             ARCHIVE => Display::Archive,
             _ => Display::Document,
@@ -223,7 +229,7 @@ impl Builtin {
             spec: ViewerSpec {
                 id: id.into(),
                 title: title.into(),
-                priority: if matches!(id, THUMBNAIL | IMAGE | TABLE) {
+                priority: if matches!(id, THUMBNAIL | IMAGE | TABLE | WEB) {
                     0
                 } else {
                     -5
@@ -234,6 +240,10 @@ impl Builtin {
                     TABLE => ["csv", "tsv", "psv"]
                         .into_iter()
                         .map(|s| Format::Extension(s.into()))
+                        .collect(),
+                    WEB => super::document::EXT
+                        .iter()
+                        .map(|s| Format::Extension((*s).into()))
                         .collect(),
                     TEXT => vec![Format::File],
                     ARCHIVE => rusty_quicklook::archive::FORMATS

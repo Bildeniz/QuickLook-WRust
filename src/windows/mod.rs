@@ -1,6 +1,7 @@
 mod archive;
 mod control;
 mod design;
+mod document;
 mod image_actions;
 mod info;
 mod keyboard;
@@ -445,7 +446,9 @@ impl App {
                     window
                         .ui
                         .set_picture(content.picture, content.online, content.image);
-                    if let Some(table) = content.table {
+                    if let Some(page) = content.web {
+                        window.ui.set_web(&content.title, *page);
+                    } else if let Some(table) = content.table {
                         window.ui.set_table(&content.title, *table);
                     } else if let Some(tree) = content.archive {
                         window.ui.set_archive(&content.title, *tree);
@@ -883,6 +886,26 @@ impl App {
 
     fn preview_event(&mut self, event: PreviewEvent) {
         let result = match event {
+            PreviewEvent::WebReady(request) => {
+                if self.controller.accepts(request)
+                    && let Some(window) = self.windows.get(&request.window)
+                {
+                    self.log(
+                        "navigation_completed",
+                        Some(request),
+                        Some(window.started.elapsed()),
+                    );
+                }
+                Ok(())
+            }
+            PreviewEvent::External(request, u) => {
+                if self.controller.accepts(request)
+                    && let Some(window) = self.windows.get(&request.window)
+                {
+                    window.ui.confirm_link(u);
+                }
+                Ok(())
+            }
             PreviewEvent::Close(id) | PreviewEvent::Closed(id) => {
                 self.close(id);
                 Ok(())

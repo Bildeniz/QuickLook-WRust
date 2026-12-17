@@ -54,6 +54,7 @@ pub struct Content {
     pub actions: Vec<MenuAction>,
     pub picture: Option<shell_art::Bitmap>,
     pub image: Option<design::Image>,
+    pub web: Option<Box<super::document::Page>>,
     pub table: Option<Box<super::table::Table>>,
     pub archive: Option<Box<super::archive::Tree>>,
     pub online: bool,
@@ -498,6 +499,21 @@ fn inspect(
     };
     let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
     let mut body = rendered.body;
+    if rendered.display == Display::Web {
+        let page = super::document::load(path, metadata.len(), cancel);
+        let (web, body) = match page {
+            Ok(p) => (Some(Box::new(p)), String::new()),
+            Err(e) => (None, e.into()),
+        };
+        return Content {
+            title,
+            web,
+            body,
+            actions: rendered.actions,
+            stamp: Some(file_stamp),
+            ..Content::default()
+        };
+    }
     if rendered.display == Display::Table {
         let table = super::table::load(path, metadata.len(), cancel);
         return Content {
@@ -572,6 +588,7 @@ fn inspect(
         title,
         body,
         image,
+        web: None,
         table: None,
         archive: None,
         actions: rendered.actions,

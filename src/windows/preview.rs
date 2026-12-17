@@ -49,6 +49,8 @@ mod locale;
 mod picture;
 #[path = "text.rs"]
 mod text;
+#[path = "web.rs"]
+mod web;
 use locale::Labels;
 use rusty_quicklook::settings::TextSettings;
 
@@ -121,6 +123,8 @@ pub type WindowId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewEvent {
+    External(RequestId, String),
+    WebReady(RequestId),
     TextOptions(RequestId, TextSettings),
     Close(WindowId),
     Pin(WindowId),
@@ -192,6 +196,7 @@ struct WindowState {
     options: Cell<PreviewOptions>,
     labels: &'static Labels,
     hwnd: Cell<HWND>,
+    web: RefCell<Option<Rc<web::Session>>>,
     grid: RefCell<Option<grid::Grid>>,
     browser: RefCell<Option<archive_list::Browser>>,
     reader: RefCell<Option<text::Reader>>,
@@ -243,6 +248,7 @@ impl PreviewWindow {
             options: Cell::new(options),
             labels: Labels::current(),
             hwnd: Cell::new(null_mut()),
+            web: RefCell::new(None),
             grid: RefCell::new(None),
             browser: RefCell::new(None),
             reader: RefCell::new(None),
@@ -352,6 +358,9 @@ impl PreviewWindow {
         }
     }
 
+    pub fn confirm_link(&self, u: String) {
+        web::confirm(self.state.hwnd.get(), u)
+    }
     pub fn set_actions(&self, request: RequestId, actions: Vec<MenuAction>) {
         debug_assert_eq!(self.state.id, request.window);
         self.state.request.set(request);
@@ -418,6 +427,7 @@ impl PreviewWindow {
     }
 
     pub fn set_content(&self, title: &str, text: &str) {
+        self.state.web.take();
         grid::close(&self.state);
         archive_list::close(&self.state);
         text::close(&self.state);
@@ -1200,6 +1210,7 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             text.bottom - text.top,
             1,
         );
+        web::position(state, text);
         grid::position(state, text);
         archive_list::position(state, text);
         text::position(state, text);
