@@ -32,6 +32,7 @@ use windows_sys::Win32::Security::Cryptography::{
 const INFO: &str = "builtin.info";
 const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT: &str = "builtin.text";
+const PDF: &str = "builtin.pdf";
 const WEB: &str = "builtin.web";
 const TABLE: &str = "builtin.table";
 const ARCHIVE: &str = "builtin.archive";
@@ -45,6 +46,7 @@ pub(super) enum Display {
     Information,
     Thumbnail,
     Image,
+    Pdf,
     Web,
     Table,
     Archive,
@@ -82,6 +84,7 @@ impl Catalog {
     fn discover(&self) -> Result<Registry, ViewerError> {
         let mut registry = Registry::new(Arc::new(Builtin::new(INFO, "File information")))?;
         registry.register(Arc::new(Builtin::new(TEXT, "Text")))?;
+        registry.register(Arc::new(Builtin::new(PDF, "PDF")))?;
         registry.register(Arc::new(Builtin::new(WEB, "Document")))?;
         registry.register(Arc::new(Builtin::new(TABLE, "Table")))?;
         registry.register(Arc::new(Builtin::new(ARCHIVE, "Archive")))?;
@@ -140,6 +143,9 @@ impl Catalog {
         if file {
             for choice in &opened.eligible {
                 if choice.id != opened.choice.id
+                    && (choice.id != PDF
+                        || super::document::matches(input.path, &["pdf"])
+                        || input.prefix.starts_with(b"%PDF"))
                     && (choice.id != WEB
                         || super::document::matches(input.path, super::document::EXT))
                     && (choice.id != TABLE
@@ -193,6 +199,7 @@ impl Catalog {
             INFO => Display::Information,
             THUMBNAIL => Display::Thumbnail,
             IMAGE => Display::Image,
+            PDF => Display::Pdf,
             WEB => Display::Web,
             TABLE => Display::Table,
             ARCHIVE => Display::Archive,
@@ -229,7 +236,9 @@ impl Builtin {
             spec: ViewerSpec {
                 id: id.into(),
                 title: title.into(),
-                priority: if matches!(id, THUMBNAIL | IMAGE | TABLE | WEB) {
+                priority: if id == PDF {
+                    -1
+                } else if matches!(id, THUMBNAIL | IMAGE | TABLE | WEB) {
                     0
                 } else {
                     -5
@@ -245,7 +254,7 @@ impl Builtin {
                         .iter()
                         .map(|s| Format::Extension((*s).into()))
                         .collect(),
-                    TEXT => vec![Format::File],
+                    PDF | TEXT => vec![Format::File],
                     ARCHIVE => rusty_quicklook::archive::FORMATS
                         .iter()
                         .map(|s| Format::Extension((*s).into()))
@@ -273,6 +282,10 @@ impl Viewer for Builtin {
     }
 
     fn probe(&self, probe: &Probe<'_>) -> Result<bool, ViewerError> {
+        if self.spec.id == PDF {
+            return Ok(probe.bytes(0, 4) == Some(b"%PDF")
+                || super::document::matches(Path::new(probe.name()), &["pdf"]));
+        }
         if self.spec.id == ARCHIVE {
             let name = Path::new(probe.name());
             return Ok(probe.kind() == ItemKind::File
@@ -530,6 +543,39 @@ impl ViewerSession for WorkerSession {
 mod tests {
     use super::*;
 
+    #[test]
+    fn builtin_routes() {
+        let catalog = Catalog::new(&Settings::default(), Path::new("."));
+        for (name, bytes, expected) in [
+            ("table.CSV", "id,name", Display::Table),
+            ("a.psv", "a|b", Display::Table),
+            ("a.tsv", "a\tb", Display::Table),
+            ("a.html", "<b>Hi", Display::Web),
+            ("a.md", "# doc", Display::Web),
+            ("unknown", "%PDF-1.7", Display::Pdf),
+            ("bad.pdf", "bad", Display::Pdf),
+        ] {
+            let input = ViewerInput {
+                path: Path::new(name),
+                kind: ItemKind::File,
+                size: Some(bytes.len() as u64),
+                prefix: bytes.as_bytes(),
+            };
+            let rendered = catalog.render(
+                RequestId {
+                    window: 1,
+                    generation: 1,
+                },
+                input,
+                None,
+                Arc::new(AtomicBool::new(false)),
+            );
+            assert_eq!(rendered.display, expected, "{name}");
+            if expected == Display::Table {
+                assert!(rendered.actions.iter().any(|a| a.label == "Reopen as Text"));
+            }
+        }
+    }
     fn display(catalog: &Catalog, body: &[u8], route: Option<&str>) -> (String, Vec<MenuAction>) {
         let rendered = catalog.render(
             RequestId {

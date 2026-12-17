@@ -35,7 +35,12 @@ impl Session {
             ShowWindow(self.status, SW_SHOWNOACTIVATE);
         }
     }
-    fn show(self: &Rc<Self>, c: ICoreWebView2Controller, page: Page) -> WinResult<()> {
+    fn show(
+        self: &Rc<Self>,
+        c: ICoreWebView2Controller,
+        env: ICoreWebView2Environment,
+        page: Page,
+    ) -> WinResult<()> {
         // SAFETY: COM objects and handler registrations remain on the preview thread.
         unsafe {
             self.controller.replace(Some(c.clone()));
@@ -58,6 +63,60 @@ impl Session {
                 })),
                 &mut token,
             )?;
+            let (target, mime) = match &page {
+                Page::Html(_) => (
+                    "https://preview.invalid/document.html",
+                    "text/html; charset=utf-8",
+                ),
+                Page::Pdf(_) => ("https://preview.invalid/document.pdf", "application/pdf"),
+            };
+            {
+                use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStreamOnFileEx};
+                let stream = match page {
+                    Page::Html(html) => SHCreateMemStream(Some(html.as_bytes()))
+                        .ok_or_else(windows::core::Error::from_thread)?,
+                    Page::Pdf(path) => SHCreateStreamOnFileEx(
+                        &HSTRING::from(path.as_os_str()),
+                        0x40,
+                        0,
+                        false,
+                        None,
+                    )?,
+                };
+                v.AddWebResourceRequestedFilter(
+                    &HSTRING::from("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                )?;
+                v.add_WebResourceRequested(
+                    &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
+                        if let Some(a) = a {
+                            let req = a.Request()?;
+                            let mut uri = PWSTR::null();
+                            req.Uri(&mut uri)?;
+                            let response = if take_pwstr(uri) == target {
+                                env.CreateWebResourceResponse(
+                                    &stream,
+                                    200,
+                                    &HSTRING::from("OK"),
+                                    &HSTRING::from(format!(
+                                        "Content-Type: {mime}\r\nCache-Control: no-store"
+                                    )),
+                                )?
+                            } else {
+                                env.CreateWebResourceResponse(
+                                    None,
+                                    403,
+                                    &HSTRING::from("Blocked"),
+                                    PCWSTR::null(),
+                                )?
+                            };
+                            a.SetResponse(&response)?;
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+            }
             let weak = Rc::downgrade(self);
             v.add_NavigationStarting(
                 &NavigationStartingEventHandler::create(Box::new(move |_, a| {
@@ -65,7 +124,7 @@ impl Session {
                         let mut uri = PWSTR::null();
                         a.Uri(&mut uri)?;
                         let uri = take_pwstr(uri);
-                        if uri.split('#').next() != Some("about:blank") {
+                        if uri.split('#').next() != Some(target) {
                             a.SetCancel(true)?;
                             let mut user = Default::default();
                             a.IsUserInitiated(&mut user)?;
@@ -108,9 +167,7 @@ impl Session {
                 &mut token,
             )?;
             c.SetIsVisible(true)?;
-            match page {
-                Page::Html(html) => v.NavigateToString(&HSTRING::from(html)),
-            }
+            v.Navigate(&HSTRING::from(target))
         }
     }
 }
@@ -148,11 +205,13 @@ impl PreviewWindow {
                         s.error();
                         return Ok(());
                     }
+                    let environment = env.clone().unwrap();
                     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                         move |hr, controller| {
                             if let Some(s) = weak.upgrade() {
                                 if hr.is_err()
-                                    || controller.is_none_or(|c| s.show(c, page).is_err())
+                                    || controller
+                                        .is_none_or(|c| s.show(c, environment, page).is_err())
                                 {
                                     s.error();
                                 }
@@ -171,10 +230,13 @@ impl PreviewWindow {
                     }
                     Ok(())
                 }));
+            let options = CoreWebView2EnvironmentOptions::default();
+            options.set_language("en-US".into());
+            let options: ICoreWebView2EnvironmentOptions = options.into();
             if CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
                 &HSTRING::from(dir.as_os_str()),
-                None,
+                &options,
                 &handler,
             )
             .is_err()

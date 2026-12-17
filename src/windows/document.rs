@@ -41,6 +41,7 @@ pub fn matches(path: &Path, ext: &[&str]) -> bool {
         .is_some_and(|e| ext.iter().any(|v| v.eq_ignore_ascii_case(e)))
 }
 pub enum Page {
+    Pdf(std::path::PathBuf),
     Html(String),
 }
 pub fn escape(s: &str) -> String {

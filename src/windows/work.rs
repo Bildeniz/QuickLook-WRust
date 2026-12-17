@@ -499,8 +499,16 @@ fn inspect(
     };
     let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
     let mut body = rendered.body;
-    if rendered.display == Display::Web {
-        let page = super::document::load(path, metadata.len(), cancel);
+    if matches!(rendered.display, Display::Web | Display::Pdf) {
+        let page = if rendered.display == Display::Pdf {
+            if bytes.starts_with(b"%PDF-") {
+                Ok(super::document::Page::Pdf(path.to_owned()))
+            } else {
+                Err("Invalid PDF header. The document may be damaged.")
+            }
+        } else {
+            super::document::load(path, metadata.len(), cancel)
+        };
         let (web, body) = match page {
             Ok(p) => (Some(Box::new(p)), String::new()),
             Err(e) => (None, e.into()),
