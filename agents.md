@@ -269,6 +269,10 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 
 Record every code change that alters host behavior here, with the cause and the verification used.
 
+### 2026-12-17 — Loading latency
+
+Preview loading used to start after showing the window. Queue the work before window creation and cancel it if creation fails. Each render thread caches at most eight bundled replies totaling 4 MiB for ten seconds since last use, keyed by the exact decoder, extension and source bytes. External plugins bypass this cache. After delivering a bundled result, retire the spent staging directory and profile and prepare at most one unused profile for five seconds. Each launch still gets a fresh process and unique profile. See [diagnostic results and limits](progress.md#p4-loading-latency).
+
 ### 2026-12-17 — P4-04 native archive preview
 
 Archive files previously fell back to file information. The built-in archive viewer now delegates parsing to the isolated bundled decoder, indexes validated names on the background worker and serves visible rows through a Windows owner-data ListView. Navigation never resolves a member as an OS path. The focused list owns Enter while the host retains the explicit Open action. See the [archive verification record](progress.md#p4-04-verification).

@@ -767,9 +767,21 @@ impl App {
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy();
                 let started = Instant::now();
+                if let Some(previous) = self.windows.get(&request.window) {
+                    previous.cancel.store(true, Ordering::Release);
+                }
+                // Results stay queued until this UI dispatch completes. Start I/O
+                // before HWND creation, styling and first paint.
+                let queued = self.workers.render(Work::Load {
+                    id: request,
+                    path: path.clone(),
+                    cancel: Arc::clone(&cancel),
+                    viewer,
+                    hydrate: flags.hydrate,
+                    catalog: Arc::clone(&self.catalog),
+                });
                 let created = if let Some(window) = self.windows.get_mut(&request.window) {
                     window.share.take();
-                    window.cancel.store(true, Ordering::Release);
                     window.cancel = Arc::clone(&cancel);
                     window.request = request;
                     window.started = started;
@@ -798,6 +810,7 @@ impl App {
                         self.previews.clone(),
                         options,
                     ) else {
+                        cancel.store(true, Ordering::Release);
                         self.controller.close(request.window);
                         return Outcome::Rejected;
                     };
@@ -825,14 +838,7 @@ impl App {
                 }
                 self.log("preview_visible", Some(request), Some(started.elapsed()));
                 self.tray.watch_active(true);
-                if !self.workers.render(Work::Load {
-                    id: request,
-                    path,
-                    cancel,
-                    viewer,
-                    hydrate: flags.hydrate,
-                    catalog: Arc::clone(&self.catalog),
-                }) {
+                if !queued {
                     if let Some(window) = self.windows.get(&request.window) {
                         window.ui.set_content(
                             "Preview unavailable",

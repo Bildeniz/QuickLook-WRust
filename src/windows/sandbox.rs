@@ -90,7 +90,7 @@ pub fn run(exe: &[u8], input: &[u8], cancel: &AtomicBool) -> io::Result<Vec<u8>>
             "plugin request too large",
         ));
     }
-    run_owned(exe, input.to_owned(), cancel, MAX_PIPE_BYTES)
+    run_owned(exe, input.to_owned(), cancel, MAX_PIPE_BYTES, false)
 }
 
 /// Only bundled decoders can receive this larger, owned input buffer.
@@ -119,6 +119,7 @@ pub(super) fn run_thumbnail(
         } else {
             MAX_PIPE_BYTES
         },
+        true,
     )
 }
 
@@ -127,6 +128,7 @@ fn run_owned(
     input: Vec<u8>,
     cancel: &AtomicBool,
     output_limit: usize,
+    bundled: bool,
 ) -> io::Result<Vec<u8>> {
     if exe.is_empty() || exe.len() > MAX_EXECUTABLE_BYTES {
         return Err(io::Error::new(
@@ -138,7 +140,14 @@ fn run_owned(
         return Err(cancelled());
     }
 
-    let profile = Profile::create()?;
+    let profile = if bundled {
+        NEXT.take()
+            .filter(|(until, _)| *until > Instant::now())
+            .map(|(_, profile)| profile)
+            .map_or_else(Profile::create, Ok)?
+    } else {
+        Profile::create()?
+    };
     let stage = Stage::create(exe, &profile)?;
     let job = create_job()?;
     // SAFETY: unnamed event, with default ACL and no inheritable parent handle.
@@ -196,6 +205,11 @@ fn run_owned(
     process.stop();
     cancel_io(&writer);
     cancel_io(&reader);
+    if bundled && result.is_ok() {
+        // Return the result before deleting the spent profile. Process and job
+        // handles still close here. No profile ever serves two requests.
+        SPENT.set(Some((stage, profile)));
+    }
     result
 }
 
@@ -289,6 +303,38 @@ fn cancel_io<T>(thread: &thread::JoinHandle<T>) {
         // is harmless if the thread already returned from its pipe operation.
         unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
     }
+}
+
+thread_local! {
+    static SPENT: std::cell::Cell<Option<(Stage, Profile)>> = const { std::cell::Cell::new(None) };
+    static NEXT: std::cell::Cell<Option<(Instant, Profile)>> = const { std::cell::Cell::new(None) };
+}
+
+// Release profiles before thread-local destructors run under the Windows
+// loader lock, including when the renderer exits via a disconnected queue.
+pub(super) struct RendererCleanup;
+impl Drop for RendererCleanup {
+    fn drop(&mut self) {
+        drop(SPENT.take());
+        drop(NEXT.take());
+    }
+}
+
+// Only the owning renderer touches the SID. Prepare at most one empty profile
+// after delivering content, never a live process or a reusable security context.
+pub(super) fn after_delivery() {
+    if let Some(spent) = SPENT.take() {
+        drop(spent);
+        if let Ok(profile) = Profile::create() {
+            NEXT.set(Some((Instant::now() + Duration::from_secs(5), profile)));
+        }
+    }
+}
+pub(super) fn profile_wait() -> Option<Duration> {
+    let (until, profile) = NEXT.take()?;
+    let remaining = until.checked_duration_since(Instant::now())?;
+    NEXT.set(Some((until, profile)));
+    Some(remaining)
 }
 
 struct Profile {

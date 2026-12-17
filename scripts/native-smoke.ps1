@@ -332,6 +332,18 @@ function Test-Information {
             [QuickLookRustSmoke.WindowProbe]::HasCenteredRedSquare($image)
         }
     }
+    # Preserve file length and timestamp. Decoder reuse must follow actual bytes.
+    $stamp = [IO.File]::GetLastWriteTimeUtc($svg)
+    $original = [IO.File]::ReadAllText($svg)
+    foreach ($color in @('tan','red')) {
+        [IO.File]::WriteAllText($svg, $original.Replace('fill="red"', ('fill="{0}"' -f $color)))
+        [IO.File]::SetLastWriteTimeUtc($svg, $stamp)
+        Send-ResidentCommand -Arguments @('--reload')
+        $expected = if ($color -eq 'tan') { 0x8cb4d2 } else { 0x0000ff }
+        Wait-Until -What "updated SVG bytes ($color)" -Milliseconds 10000 -Condition {
+            [QuickLookRustSmoke.WindowProbe]::ArtworkCenter($image) -eq $expected
+        }
+    }
     # Two 150 ms frames with red and blue palettes.
     $gif = Join-Path $run 'Motion.gif'
     [IO.File]::WriteAllBytes($gif, [Convert]::FromBase64String('R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQADwAAACwAAAAAAQABAAACAkQBACH5BAAPAAAALAAAAAABAAEAAAICTAEAOw=='))

@@ -174,11 +174,13 @@ impl Workers {
             let thread = thread::Builder::new()
                 .name(format!("quicklook-content-{number}"))
                 .spawn(move || {
-                    for job in rx {
+                    let _cleanup = super::sandbox::RendererCleanup;
+                    while let Some(job) = design::next_job(&rx) {
                         let result = process(job, &events);
                         if !events.send(Event::RenderDone(number, Box::new(result))) {
                             break;
                         }
+                        super::sandbox::after_delivery();
                     }
                 })?;
             self.renderers.push(Renderer {

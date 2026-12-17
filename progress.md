@@ -156,7 +156,7 @@ Use the pinned eligibility and UI behavior in [agents.md](agents.md) when constr
 | ☑ P4-02 | TextViewer | Detect encoding and text eligibility from bounded samples, support generated and extensionless text, stream or virtualize long buffers, add syntax highlighting and the baseline's controls, and load compatible user settings through the migration path. Pass with BOM/no-BOM Unicode, legacy encodings observed upstream, very long lines, mixed line endings, text mistaken for binary and baseline text/binary routing. |
 | ☑ P4-03 | ImageViewer | Ship basic decoding first, then animation, large/animated/specialized formats, metadata/orientation, vector handling, fit/zoom/pan and clipboard behavior as verified. Choose tested dependency paths per codec and architecture. Pass with transparent, multi-frame, rotated, high-resolution, representative RAW and actual configured image formats. Cap decoded pixels, frame counts and metadata sizes. |
 | ☑ P4-04 | ArchiveViewer | Read member metadata and render a virtualized hierarchy, including verified nested and compound formats. Support observed password/multi-volume information states through fixture-bounded operations. Pass with quoted and Unicode names, duplicate paths, supported compression types, truncated/wrong-password archives, very large listings and bounded directory traversal. |
-| ☐ P4-Performance | Loading latency | Measure the interval between window visibility and content commit before P4-05. Overlap file work with window construction, bound reuse of bundled decoder results and verify cancellation, changes and idle eviction. Compare distinct and repeated images, archives and text independently. |
+| ☑ P4-Performance | Loading latency | Measure the interval between window visibility and content commit before P4-05. Overlap file work with window construction, bound reuse of bundled decoder results and verify cancellation, changes and idle eviction. Compare distinct and repeated images, archives and text independently. |
 | ☐ P4-05 | CsvViewer | Implement delimiter and encoding detection, wide rows and virtualized records. Match case-sensitive search, row numbering, multi-cell selection/copy at the source pin, the 10,000-row truncation marker and reopen-as-text behavior. Pass with CSV/TSV/PSV routes, quoted newlines, escaped fields, inconsistent columns and a large file with bounded startup CPU. |
 | ☐ P4-06 | MarkdownViewer and HtmlViewer | Implement the verified Markdown dialect/features and original HTML/media rendering path in a restricted local-content context. Test supported links, local assets, code blocks, styles, sanitization and network policy. Pass when offline documents, malformed markup and link opening are predictable and local text previews remain responsive when the browser runtime is unavailable. |
 | ☐ P4-07 | PDFViewer | Select and package a page renderer, virtualize page decode, match verified sizing, thumbnails, navigation and presentation, and manage passwords/errors per baseline. Pass with one-page and long documents, scans, rotated pages, fonts, links, header-matched files with no PDF extension, encrypted or corrupt inputs, and viewer cancellation during scrolling and reload. |
@@ -202,6 +202,19 @@ Automated coverage includes EXIF rotation, alpha, a 4096 × 2304 scale-down, enc
 Formatting, Clippy and 88 default tests passed, with one ignored isolation test. The release smoke verified root and folder counts, duplicate members, parent navigation and recovery after a truncated ZIP. Native tests covered Unicode cells, parent rows and tree disposal. Worker tests covered nested ZIP, TAR, gzip, bzip2, CFB, ASAR, PAK v5, encryption markers, split signatures and unsafe paths. A generated 22,000-entry ZIP returned 20,000 members with the partial flag. Separate 7-Zip fixtures exercised ordinary 7z, encrypted data, encrypted headers, protected ZIP and XZ.
 
 Password and multi-volume support is informational. No password submission, password validation, volume assembly or extraction is implemented. RAR handling is limited to basic metadata headers and needs a representative real-world corpus. Legacy name encodings, LZip, EIF and .DS_Store remain open. Matched performance comparisons remain pending.
+
+### P4 loading latency
+
+Windows 11 x64 release diagnostic on 2026-12-17. Run `python scripts/loading-benchmark.py` after building the release binaries. It uses a separate data directory, CLI activation and local generated fixtures. Each sample subtracts the time to `preview_visible` from the time to `content_committed` for the same window and generation. This measures application dispatch only. It cannot establish Explorer input latency, actual painted pixels, P8 gates or a comparison against upstream QuickLook.
+
+| Median of last 10 samples, ms | Before (0c65bc6) | Optimized run 1 | Optimized run 2 |
+|---|---:|---:|---:|
+| Distinct 1280 × 720 solid PNGs | 79.7 | 37.9 | 40.1 |
+| Repeated PNG | 77.1 | 5.9 | 7.3 |
+| Repeated 250-member ZIP | 68.4 | 15.6 | 12.9 |
+| Repeated short text | 13.7 | 12.0 | 13.2 |
+
+The first PNG in each process took 108.9 ms before and 272.1 / 71.2 ms after. Cold latency remains variable. Small local inputs and short runs limit generalization. Measure first meaningful paint, large files and total memory separately in P8. The 90 default tests, separate LPAC isolation test, formatting, Clippy and Windows release smoke passed. Reloading a same-size SVG with its original timestamp changed the displayed pixels correctly.
 
 ## P5 — Complete specialized bundled viewers
 
