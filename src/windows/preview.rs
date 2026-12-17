@@ -39,6 +39,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
+#[path = "archive_list.rs"]
+mod archive_list;
 #[path = "locale.rs"]
 mod locale;
 #[path = "picture.rs"]
@@ -188,6 +190,7 @@ struct WindowState {
     options: Cell<PreviewOptions>,
     labels: &'static Labels,
     hwnd: Cell<HWND>,
+    browser: RefCell<Option<archive_list::Browser>>,
     reader: RefCell<Option<text::Reader>>,
     controls: Cell<Controls>,
     font: Cell<HFONT>,
@@ -237,6 +240,7 @@ impl PreviewWindow {
             options: Cell::new(options),
             labels: Labels::current(),
             hwnd: Cell::new(null_mut()),
+            browser: RefCell::new(None),
             reader: RefCell::new(None),
             controls: Cell::new(Controls::default()),
             font: Cell::new(null_mut()),
@@ -410,6 +414,7 @@ impl PreviewWindow {
     }
 
     pub fn set_content(&self, title: &str, text: &str) {
+        archive_list::close(&self.state);
         text::close(&self.state);
         let hwnd = self.state.hwnd.get();
         if hwnd.is_null() {
@@ -786,6 +791,7 @@ unsafe extern "system" fn window_proc(
                     }
                 }
             }
+            WM_NOTIFY if lparam != 0 && archive_list::notify(state, lparam) => return 0,
             WM_DRAWITEM if lparam != 0 => {
                 let item = &*(lparam as *const DRAWITEMSTRUCT);
                 if item.CtlID == ART as u32 {
@@ -848,6 +854,7 @@ unsafe fn run_command(hwnd: HWND, state: &WindowState, command: usize) {
         HYDRATE if state.online.get() => emit(state, |_| PreviewEvent::Hydrate(request)),
         ZOOM_IN..=21 => picture::command(state, command),
         30..=41 => text::command(state, command),
+        archive_list::UP..=archive_list::ENTER => archive_list::command(state, command),
         FIRST_VIEWER_ACTION.. => {
             if let Some(entry) = state.actions.borrow().get(command - FIRST_VIEWER_ACTION) {
                 dispatch(entry.action.clone());
@@ -910,6 +917,12 @@ unsafe fn more_menu(hwnd: HWND, state: &WindowState) -> usize {
             let label = wide(text, false);
             AppendMenuW(menu, flags | MF_STRING, command, label.as_ptr());
         };
+        if state.browser.borrow().is_some() {
+            append(0, archive_list::ENTER, "Open selected folder");
+            append(0, archive_list::UP, "Up one level");
+            append(0, archive_list::ROOT, "Archive root");
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        }
         text::menu(state, &append);
         append(0, OPEN_WITH, labels.open_with);
         append(0, COPY_PATH, labels.copy_path);
@@ -1177,6 +1190,7 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             text.bottom - text.top,
             1,
         );
+        archive_list::position(state, text);
         text::position(state, text);
         update_information_scroll(state);
         if has_art {
@@ -1455,6 +1469,9 @@ unsafe fn apply_theme(hwnd: HWND, state: &WindowState) {
             }
         }
         text::refresh(state);
+        if state.browser.borrow().is_some() {
+            layout(hwnd, state);
+        }
         let dark = i32::from(themed_dark);
         DwmSetWindowAttribute(
             hwnd,

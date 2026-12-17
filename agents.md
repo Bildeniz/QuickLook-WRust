@@ -269,6 +269,10 @@ Each record is `inspect_managed_members` scoped to `QuickLook.Plugin.<Name>.Plug
 
 Record every code change that alters host behavior here, with the cause and the verification used.
 
+### 2026-12-17 — P4-04 native archive preview
+
+Archive files previously fell back to file information. The built-in archive viewer now delegates parsing to the isolated bundled decoder, indexes validated names on the background worker and serves visible rows through a Windows owner-data ListView. Navigation never resolves a member as an OS path. The focused list owns Enter while the host retains the explicit Open action. See the [archive verification record](progress.md#p4-04-verification).
+
 ### 2026-12-17 — P4-03 native image previews
 
 The design thumbnail path only exposed small shell or embedded images. The new `builtin.image` route uses the isolated bundled decoder for full-canvas previews. Keep decoded frame limits separate from external plugin and design thumbnail budgets. A replacement disarms the previous animation and discards its surfaces. Opaque frames draw directly from the validated buffer. See [verification and limits](progress.md#p4-03-verification).

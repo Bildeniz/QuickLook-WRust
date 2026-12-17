@@ -32,6 +32,14 @@ Keep `rusty-quicklook-thumbnail.exe` beside `rusty-quicklook.exe` for image prev
 
 Folder summaries count local entries and label partial totals. The scanner skips reparse points and online-only entries. **Download and preview** in **More** allows the cloud provider to fetch an online-only file for that request.
 
+## Archive previews
+
+The read-only archive browser shows the name, type and uncompressed size of each entry. Double-click a folder or press Enter in the list. Backspace and the parent row return to the previous level. **More** includes folder navigation and a shortcut to the archive root. The host never extracts members to disk or opens a path from an archive.
+
+Keep `rusty-quicklook-thumbnail.exe` beside the app for archive previews too. The [registered formats](src/archive.rs) include ZIP packages, TAR, compressed streams, 7z, RAR, CFB, ASAR and Chromium PAK v5. The viewer can inspect one level of small stored or deflated ZIP members. Encrypted or split archives can show a partial listing or an information message. The reader does not ask for passwords or open adjacent volumes.
+
+Input is capped at 32 MiB. Listings are limited to 20,000 entries, 24 path components and a 2 MiB reply. The caption flags skipped or truncated entries. A listing is a metadata preview and does not verify the integrity of every member.
+
 ## Image previews
 
 The image canvas fits the preview to the window. Scroll to zoom and drag the enlarged image to pan. **More** offers fit, zoom, white background, copy and PNG export. Static images support inversion. Animations offer pause and play, and start paused when Windows client area animation is disabled. Copy and export use the current decoded frame at preview resolution.

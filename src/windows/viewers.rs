@@ -32,6 +32,7 @@ use windows_sys::Win32::Security::Cryptography::{
 const INFO: &str = "builtin.info";
 const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT: &str = "builtin.text";
+const ARCHIVE: &str = "builtin.archive";
 const IMAGE: &str = "builtin.image";
 const THUMBNAIL: &str = "builtin.thumbnail";
 
@@ -42,6 +43,7 @@ pub(super) enum Display {
     Information,
     Thumbnail,
     Image,
+    Archive,
 }
 
 pub(super) struct Rendered {
@@ -76,6 +78,7 @@ impl Catalog {
     fn discover(&self) -> Result<Registry, ViewerError> {
         let mut registry = Registry::new(Arc::new(Builtin::new(INFO, "File information")))?;
         registry.register(Arc::new(Builtin::new(TEXT, "Text")))?;
+        registry.register(Arc::new(Builtin::new(ARCHIVE, "Archive")))?;
         registry.register(Arc::new(Builtin::new(IMAGE, "Image")))?;
         registry.register(Arc::new(Builtin::new(THUMBNAIL, "Thumbnail")))?;
         if !self.approvals.is_empty() {
@@ -131,6 +134,7 @@ impl Catalog {
         if file {
             for choice in &opened.eligible {
                 if choice.id != opened.choice.id
+                    && (choice.id != ARCHIVE || super::archive::extension(input.path).is_some())
                     && (choice.id != IMAGE || super::design::image_ext(input.path).is_some())
                     && (choice.id != THUMBNAIL || super::design::extension(input.path).is_some())
                 {
@@ -171,6 +175,7 @@ impl Catalog {
             INFO => Display::Information,
             THUMBNAIL => Display::Thumbnail,
             IMAGE => Display::Image,
+            ARCHIVE => Display::Archive,
             _ => Display::Document,
         };
         Rendered {
@@ -213,6 +218,11 @@ impl Builtin {
                 dependencies: vec![],
                 formats: match id {
                     TEXT => vec![Format::File],
+                    ARCHIVE => rusty_quicklook::archive::FORMATS
+                        .iter()
+                        .map(|s| Format::Extension((*s).into()))
+                        .chain([Format::FileName("Thumbs.db".into())])
+                        .collect(),
                     IMAGE => crate::thumbnail::IMAGES
                         .iter()
                         .map(|ext| Format::Extension((*ext).into()))
@@ -235,6 +245,18 @@ impl Viewer for Builtin {
     }
 
     fn probe(&self, probe: &Probe<'_>) -> Result<bool, ViewerError> {
+        if self.spec.id == ARCHIVE {
+            let name = Path::new(probe.name());
+            return Ok(probe.kind() == ItemKind::File
+                && match super::archive::extension(name) {
+                    Some("cfb") if probe.name().eq_ignore_ascii_case("Thumbs.db") => {
+                        probe.bytes(0, 8) == Some(&[208, 207, 17, 224, 161, 177, 26, 225])
+                    }
+                    Some("pak") => probe.bytes(0, 4) == Some(&[5, 0, 0, 0]),
+                    Some(_) => true,
+                    None => false,
+                });
+        }
         if self.spec.id != TEXT {
             return Ok(true);
         }

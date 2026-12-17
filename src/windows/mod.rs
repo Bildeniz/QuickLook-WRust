@@ -1,3 +1,4 @@
+mod archive;
 mod control;
 mod design;
 mod image_actions;
@@ -443,7 +444,9 @@ impl App {
                     window
                         .ui
                         .set_picture(content.picture, content.online, content.image);
-                    if content.text {
+                    if let Some(tree) = content.archive {
+                        window.ui.set_archive(&content.title, *tree);
+                    } else if content.text {
                         window
                             .ui
                             .set_text(&content.title, content.body, self.settings.text);
@@ -612,7 +615,13 @@ impl App {
                             self.close(id);
                         }
                         Action::Open if local.is_some() => {
-                            self.open_target(id);
+                            if !self
+                                .windows
+                                .get(&id)
+                                .is_some_and(|w| w.ui.archive_focused())
+                            {
+                                self.open_target(id);
+                            }
                         }
                         Action::Open => {
                             self.close(id);

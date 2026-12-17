@@ -62,6 +62,12 @@ namespace QuickLookRustSmoke
             int value;
             return SystemParametersInfoW(0x1042, 0, out value, 0) && value != 0;
         }
+        public static int ArchiveRows(IntPtr window) {
+            IntPtr result;
+            var list = GetDlgItem(window, 50);
+            return list != IntPtr.Zero && IsWindowVisible(list) &&
+                SendScalar(list, 0x1004, IntPtr.Zero, IntPtr.Zero, 2, 500, out result) != IntPtr.Zero ? result.ToInt32() : -1;
+        }
         public static uint ArtworkCenter(IntPtr preview)
         {
             var child = GetDlgItem(preview, 12);
@@ -229,6 +235,40 @@ function Get-ResidentSample {
         threads = $hostProcess.Threads.Count
         cpu_ms = $hostProcess.TotalProcessorTime.TotalMilliseconds
     }
+}
+
+function Test-Archive {
+    $file = Join-Path $run 'Example.zip'
+    $zip = [IO.Compression.ZipFile]::Open($file, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($name in @('İstanbul/quoted "name".txt', 'İstanbul/data.csv', 'İstanbul/data.csv', 'README.txt','../outside')) {
+            $stream = $zip.CreateEntry($name).Open()
+            try { $stream.WriteByte(42) } finally { $stream.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+    Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $file))
+    Wait-Until -What 'archive root' -Milliseconds 10000 -Condition {
+        $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Example.zip')
+        [QuickLookRustSmoke.WindowProbe]::ArchiveRows($window) -eq 2
+    }
+    $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Example.zip')
+    [QuickLookRustSmoke.WindowProbe]::Command($window, $hostProcess.Id, 53)
+    Wait-Until -What 'archive duplicate entries and parent' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ArchiveRows($window) -eq 4
+    }
+    [QuickLookRustSmoke.WindowProbe]::Command($window, $hostProcess.Id, 51)
+    Wait-Until -What 'archive parent' -Condition {
+        [QuickLookRustSmoke.WindowProbe]::ArchiveRows($window) -eq 2
+    }
+    $broken = Join-Path $run 'Truncated.zip'
+    [IO.File]::WriteAllBytes($broken, [byte[]](80,75,3,4))
+    Send-ResidentCommand -Arguments @('--invoke', ('"{0}"' -f $broken))
+    Wait-Until -What 'invalid archive recovery' -Milliseconds 10000 -Condition {
+        $window = [QuickLookRustSmoke.WindowProbe]::Find($hostProcess.Id, 'Truncated.zip')
+        [QuickLookRustSmoke.WindowProbe]::ArchiveRows($window) -eq -1 -and
+            [QuickLookRustSmoke.WindowProbe]::ReadContent($window).Contains('Archive is incomplete')
+    }
+    Send-ResidentCommand -Arguments @('--close')
 }
 
 function Test-Information {
@@ -562,6 +602,7 @@ try {
         [QuickLookRustSmoke.WindowProbe]::ReadContent($h).Contains('AAAA')
     }
     Send-ResidentCommand -Arguments @('--close')
+    Test-Archive
     Test-Information
     if ($Worker) { Test-NativeWorker }
 
@@ -600,6 +641,7 @@ try {
         metadata_and_thumbnail_verified = $true
         thumbnail_resize_verified = $true
         image_canvas_verified = $true
+        archive_navigation_verified = $true
         simultaneous_start_verified = $true
         worker_round_trip_verified = [bool]$Worker
         trace = (Join-Path $run 'preview-trace.jsonl')

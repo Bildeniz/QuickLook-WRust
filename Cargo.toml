@@ -25,6 +25,12 @@ encoding_rs = "0.8.35"
 chardetng = "0.1.17"
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "pnm", "tga", "hdr", "qoi", "dds", "ff"] }
 resvg = { version = "0.45.1", default-features = false }
+tar = { version = "0.4.47", default-features = false }
+cfb = "0.17.0"
+rawzip = "0.5.3"
+bzip2 = "0.6.1"
+sevenz-rust2 = { version = "0.20.2", default-features = false }
+lzma-rust2 = { version = "0.16.5", default-features = false, features = ["std", "xz"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 mod embedded;
 mod raster;
 mod thumbnail;
+mod unpack;
 
 mod shell_art {
     pub struct Bitmap {
@@ -26,6 +27,12 @@ fn main() -> io::Result<()> {
     };
     let ext = std::str::from_utf8(&request[..end]).unwrap_or_default();
     let data = &request[end + 1..];
+    if data.len() <= thumbnail::INPUT_LIMIT && rusty_quicklook::archive::FORMATS.contains(&ext) {
+        if let Some(reply) = unpack::list(data, ext) {
+            io::stdout().lock().write_all(&reply)?;
+        }
+        return Ok(());
+    }
     if data.len() <= thumbnail::INPUT_LIMIT && thumbnail::IMAGES.contains(&ext) {
         if let Some(image) = raster::decode(data, ext) {
             image.write(io::stdout().lock())?;

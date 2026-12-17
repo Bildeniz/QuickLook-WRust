@@ -21,7 +21,7 @@ pub(super) fn load(path: &Path, size: u64, cancel: &AtomicBool) -> Option<Bitmap
     parse(request(path, size, cancel, extension(path)?)?)
 }
 
-fn request(path: &Path, size: u64, cancel: &AtomicBool, ext: &str) -> Option<Vec<u8>> {
+pub(super) fn request(path: &Path, size: u64, cancel: &AtomicBool, ext: &str) -> Option<Vec<u8>> {
     if size == 0 || size > INPUT_LIMIT as u64 || cancel.load(Ordering::Acquire) {
         return None;
     }

@@ -54,6 +54,7 @@ pub struct Content {
     pub actions: Vec<MenuAction>,
     pub picture: Option<shell_art::Bitmap>,
     pub image: Option<design::Image>,
+    pub archive: Option<Box<super::archive::Tree>>,
     pub online: bool,
 }
 
@@ -494,6 +495,26 @@ fn inspect(
     };
     let rendered = catalog.render(id, input, viewer, Arc::clone(cancel));
     let mut body = rendered.body;
+    if rendered.display == Display::Archive {
+        progress("Reading archive…".into());
+        let result = super::archive::load(path, metadata.len(), cancel);
+        let (body, archive) = match result {
+            Ok(tree) if tree.is_empty() => (tree.summary.clone(), None),
+            Ok(tree) => (tree.summary.clone(), Some(Box::new(tree))),
+            Err(message) => (
+                format!("{}\r\n\r\n{message}", info::describe(path, &metadata, None)),
+                None,
+            ),
+        };
+        return Content {
+            title,
+            body,
+            archive,
+            actions: rendered.actions,
+            stamp: Some(file_stamp),
+            ..Content::default()
+        };
+    }
     let mut picture = None;
     let image = if rendered.display == Display::Image {
         design::image(path, metadata.len(), cancel)
@@ -537,6 +558,7 @@ fn inspect(
         title,
         body,
         image,
+        archive: None,
         actions: rendered.actions,
         text: rendered.display == Display::Text,
         picture,

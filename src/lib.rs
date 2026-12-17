@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod cache;
 pub mod controller;
 pub mod input;
