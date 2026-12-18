@@ -124,6 +124,7 @@ const COPY_IMAGE: usize = 18;
 const SAVE_IMAGE: usize = 19;
 const FIRST_VIEWER_ACTION: usize = 100;
 const CHECK_FOCUS: u32 = WM_APP + 21;
+const FOCUS_PASSWORD: u32 = WM_APP + 22;
 
 pub type WindowId = u64;
 
@@ -768,6 +769,24 @@ unsafe extern "system" fn window_proc(
             }
             WM_CLOSE => {
                 emit(state, PreviewEvent::Close);
+                return 0;
+            }
+            WM_SETFOCUS if state.prompt.get().is_some() => {
+                if let Some([_, input, _]) = state.prompt.get() {
+                    SetFocus(input);
+                }
+                return 0;
+            }
+            FOCUS_PASSWORD => {
+                // Activation can complete after the prompt has been laid out.
+                // Never redirect a queued request to a replacement control.
+                if let Some([_, input, button]) = state.prompt.get()
+                    && input as usize == wparam
+                    && GetForegroundWindow() == hwnd
+                    && windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() != button
+                {
+                    SetFocus(input);
+                }
                 return 0;
             }
             WM_ACTIVATE => {

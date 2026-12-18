@@ -136,6 +136,7 @@ impl ControlRequest {
 }
 
 struct Window {
+    prompt_origin: isize,
     ui: PreviewWindow,
     request: RequestId,
     cancel: Arc<AtomicBool>,
@@ -455,7 +456,9 @@ impl App {
                         .ui
                         .set_picture(content.picture, content.online, content.image);
                     if content.password_prompt {
-                        window.ui.prompt(&content.title, &content.body);
+                        window
+                            .ui
+                            .prompt(&content.title, &content.body, window.prompt_origin);
                     } else if let Some(page) = content.web {
                         window
                             .ui
@@ -810,7 +813,9 @@ impl App {
                 });
                 let activate_table = document::matches(&path, &["csv", "tsv", "psv"])
                     && (origin == 0 || foreground() == origin);
+                let prompt_origin = if origin == 0 { foreground() } else { origin };
                 let created = if let Some(window) = self.windows.get_mut(&request.window) {
+                    window.prompt_origin = prompt_origin;
                     window.share.take();
                     window.cancel = Arc::clone(&cancel);
                     window.request = request;
@@ -849,6 +854,7 @@ impl App {
                     self.windows.insert(
                         request.window,
                         Window {
+                            prompt_origin,
                             ui,
                             request,
                             cancel: Arc::clone(&cancel),

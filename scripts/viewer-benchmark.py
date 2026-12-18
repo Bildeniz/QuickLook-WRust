@@ -188,6 +188,14 @@ def unlock(first):
     def submit(value, click=False):
         edit = u.GetDlgItem(parent, 71)
         assert edit and u.IsWindowVisible(edit)
+        if os.getenv("CHECK_UI") == "1":
+            class Gui(c.Structure):
+                _fields_ = [("size", w.DWORD), ("flags", w.DWORD), ("active", w.HWND),
+                            ("focus", w.HWND), ("rest", w.HWND * 4), ("caret", w.RECT)]
+            ui = Gui()
+            ui.size = c.sizeof(ui)
+            assert u.GetGUIThreadInfo(0, c.byref(ui))
+            assert (ui.active, ui.focus) == (parent, edit), (ui.active, ui.focus, parent, edit)
         assert u.GetWindowLongW(edit, -16) & 0x20  # ES_PASSWORD
         u.SendMessageW(edit, 12, 0, c.c_wchar_p(value))
         mark = len(events())

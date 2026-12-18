@@ -14,7 +14,7 @@ impl PreviewWindow {
         }
         self.state.secret.borrow().clone()
     }
-    pub fn prompt(&self, title: &str, message: &str) {
+    pub fn prompt(&self, title: &str, message: &str, origin: isize) {
         self.set_content(title, message);
         let s = &self.state;
         s.secret.take();
@@ -67,8 +67,29 @@ impl PreviewWindow {
             s.prompt.set(Some(children));
             ShowWindow(s.controls.get().content, SW_HIDE);
             layout(hwnd, s);
-            SetForegroundWindow(hwnd);
-            SetFocus(children[1]);
+            let previous = GetForegroundWindow();
+            if previous != hwnd && previous as isize == origin && !previous.is_null() {
+                SetForegroundWindow(hwnd);
+                // The shell can still own keyboard input after asynchronous loading.
+                // Share its input queue only for activation, never while waiting for input.
+                if GetForegroundWindow() == previous {
+                    use windows_sys::Win32::System::Threading::AttachThreadInput;
+                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+                    let other = GetWindowThreadProcessId(previous, null_mut());
+                    let current = GetCurrentThreadId();
+                    if other != 0 && other != current && AttachThreadInput(current, other, 1) != 0 {
+                        if GetForegroundWindow() == previous {
+                            SetForegroundWindow(hwnd);
+                            SetActiveWindow(hwnd);
+                        }
+                        AttachThreadInput(current, other, 0);
+                    }
+                }
+            }
+            if GetForegroundWindow() == hwnd {
+                SetFocus(children[1]);
+            }
+            PostMessageW(hwnd, FOCUS_PASSWORD, children[1] as usize, 0);
         }
     }
 }
