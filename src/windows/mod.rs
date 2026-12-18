@@ -454,7 +454,9 @@ impl App {
                     window
                         .ui
                         .set_picture(content.picture, content.online, content.image);
-                    if let Some(page) = content.web {
+                    if content.password_prompt {
+                        window.ui.prompt(&content.title, &content.body);
+                    } else if let Some(page) = content.web {
                         window
                             .ui
                             .set_web(&content.title, *page, self.settings.mute_videos);
@@ -799,6 +801,10 @@ impl App {
                     cancel: Arc::clone(&cancel),
                     viewer,
                     hydrate: flags.hydrate,
+                    password: self
+                        .windows
+                        .get(&request.window)
+                        .and_then(|w| w.ui.pdf_password(flags.pdf_page)),
                     pdf_page: flags.pdf_page,
                     catalog: Arc::clone(&self.catalog),
                 });
@@ -910,6 +916,25 @@ impl App {
 
     fn preview_event(&mut self, event: PreviewEvent) {
         let result = match event {
+            PreviewEvent::Unlock(request) => {
+                if self.controller.accepts(request)
+                    && self
+                        .windows
+                        .get(&request.window)
+                        .is_some_and(|w| w.ui.prompt_active())
+                {
+                    let change = self.controller.reload(request.window);
+                    self.change(
+                        change,
+                        0,
+                        Flags {
+                            pdf_page: 1,
+                            ..Default::default()
+                        },
+                    );
+                }
+                Ok(())
+            }
             PreviewEvent::Playback(request, stage) => {
                 if self.controller.accepts(request)
                     && let Some(window) = self.windows.get(&request.window)

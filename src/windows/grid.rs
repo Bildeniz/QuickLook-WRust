@@ -16,15 +16,19 @@ impl PreviewWindow {
         }
     }
     pub fn owns_enter(&self) -> bool {
-        self.state.grid.borrow().is_some() || self.state.web.borrow().is_some()
+        self.prompt_active()
+            || self.state.grid.borrow().is_some()
+            || self.state.web.borrow().is_some()
     }
     pub fn typing(&self) -> bool {
         // SAFETY: local focus query only.
-        self.state
-            .grid
-            .borrow()
-            .as_ref()
-            .is_some_and(|g| unsafe { GetFocus() == g.controls[1] })
+        self.prompt_active()
+            || self
+                .state
+                .grid
+                .borrow()
+                .as_ref()
+                .is_some_and(|g| unsafe { GetFocus() == g.controls[1] })
             || self.state.web.borrow().is_some()
     }
     pub fn set_table(&self, title: &str, table: Table) {
@@ -291,6 +295,12 @@ pub(super) fn shortcut(m: &MSG) -> bool {
         else {
             return false;
         };
+        if m.wParam == VK_RETURN as usize && s.prompt.get().is_some() {
+            if m.lParam & (1 << 30) == 0 {
+                password::submit(s);
+            }
+            return true;
+        }
         if matches!(m.wParam as u16, VK_PRIOR | VK_NEXT)
             && turn_page(s, m.wParam == VK_PRIOR as usize)
         {

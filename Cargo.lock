@@ -1477,6 +1477,7 @@ dependencies = [
  "windows-collections",
  "windows-future",
  "windows-sys",
+ "zeroize",
  "zip",
 ]
 

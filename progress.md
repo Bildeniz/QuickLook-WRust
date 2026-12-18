@@ -385,3 +385,9 @@ Local release diagnostic against Rusty Quicklook 377f86f, Windows/PDFium/PDFium/
 | Windows | 177.2 | 27.5 / 33.4 | 31.1 / 36.2 | 89.18 | 2.28 / 3.82 |
 
 All four hosts released child processes within five seconds. Separate UI checks covered blue pixels, white background, extensionless detection and PgDn. Password-protected previews still use WebView2 (243.47 MiB sampled in one run). Cold latency remains variable. These synthetic diagnostics do not establish peak memory, private working set or a comparison against upstream QuickLook.
+
+### Native encrypted PDF trial
+
+The PDFium helper now requests a masked native password prompt over its private protocol. A window retains its secret across page navigation and drops it on replacement or close. The standard preview does not launch a browser on decryption or rendering failure. The explicit Full PDF reader action remains separate. Page position and total are in the caption.
+
+Local x64 diagnostics against 2eaf404 used the same two-page ReportLab encrypted fixture. Six WebView2 prompt runs sampled up to 245.91 MiB private across nine processes. In 21 native runs the largest sampled private total was 10.29 MiB across two processes. Repeat prompt commit median/p95 was 8.7/13.9 ms. Unlock request to page commit median/p95 was 10.4/16.34 ms. Web navigation completion and native prompt commit have different endpoints. Fresh native prompt times varied from 33.5 to 163.1 ms across two runs. The single-page and 200-page plain PDFs had repeat medians of 2.35 and 2.30 ms respectively. After the mixed run, private memory was 4.44 MiB versus 2.29 MiB at startup, with no surviving helpers after five seconds. Samples are not peaks or input-to-paint measurements. These numbers precede a prompt color adjustment.

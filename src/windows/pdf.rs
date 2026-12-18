@@ -41,8 +41,7 @@ fn load_pdfium() -> Option<Pdfium> {
     Some(Pdfium::new(Pdfium::bind_to_library(dll).ok()?))
 }
 
-fn draw_pdfium(engine: &Pdfium, path: &Path, number: u32) -> Option<(Bitmap, u32)> {
-    let doc = engine.load_pdf_from_file(path, None).ok()?;
+fn draw_pdfium(doc: &pdfium_render::prelude::PdfDocument, number: u32) -> Option<(Bitmap, u32)> {
     let total = u32::try_from(doc.pages().len()).ok()?;
     if !(1..=total).contains(&number) {
         return None;
@@ -75,6 +74,13 @@ fn draw_pdfium(engine: &Pdfium, path: &Path, number: u32) -> Option<(Bitmap, u32
         },
         total,
     ))
+}
+
+pub type Password = std::sync::Arc<zeroize::Zeroizing<String>>;
+const LOCKED: u32 = u32::MAX;
+pub enum Preview {
+    Page(Image, u32),
+    Locked,
 }
 
 struct Apartment;
@@ -165,7 +171,7 @@ fn word(r: &mut impl Read) -> io::Result<u32> {
 }
 /// The WinRT renderer retains a large graphics cache even after releasing the
 /// document. Give each render lane a disposable helper, with a short idle lease.
-/// Only path and page travel over the inherited input pipe, never passwords.
+/// Pass the bounded UTF-8 password through inherited stdin only.
 pub fn serve() -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -185,16 +191,42 @@ pub fn serve() -> io::Result<()> {
                     .map(u16::from_le_bytes)
                     .collect::<Vec<_>>(),
             );
-            if tx.send((path, page)).is_err() {
+            let Ok(size @ 0..=1024) = word(&mut r) else {
+                break;
+            };
+            let mut secret = zeroize::Zeroizing::new(vec![0; size as usize]);
+            if r.read_exact(&mut secret).is_err() {
+                break;
+            }
+            if tx.send((path, page, secret)).is_err() {
                 break;
             }
         }
     });
     let engine = load_pdfium();
     let mut out = io::stdout().lock();
-    while let Ok((path, page)) = rx.recv_timeout(Duration::from_secs(3)) {
+    while let Ok((path, page, secret)) = rx.recv_timeout(Duration::from_secs(3)) {
         let result = match &engine {
-            Some(engine) => draw_pdfium(engine, Path::new(&path), page),
+            Some(engine) => {
+                use pdfium_render::prelude::{PdfiumError, PdfiumInternalError};
+                let Ok(s) = std::str::from_utf8(&secret) else {
+                    break;
+                };
+                if s.contains('\0') {
+                    break;
+                }
+                match engine.load_pdf_from_file(Path::new(&path), (!s.is_empty()).then_some(s)) {
+                    Ok(doc) => draw_pdfium(&doc, page),
+                    Err(PdfiumError::PdfiumLibraryInternalError(
+                        PdfiumInternalError::PasswordError,
+                    )) => {
+                        out.write_all(&LOCKED.to_le_bytes())?;
+                        out.flush()?;
+                        continue;
+                    }
+                    Err(_) => None,
+                }
+            }
             None => draw(Path::new(&path), page),
         };
         let Some((bitmap, total)) = result else {
@@ -213,7 +245,7 @@ pub fn serve() -> io::Result<()> {
 
 struct Renderer {
     child: Child,
-    replies: mpsc::Receiver<Option<(Image, u32)>>,
+    replies: mpsc::Receiver<Option<Preview>>,
 }
 impl Drop for Renderer {
     fn drop(&mut self) {
@@ -221,8 +253,11 @@ impl Drop for Renderer {
         let _ = self.child.wait();
     }
 }
-fn reply(input: &mut impl Read) -> Option<(Image, u32)> {
+fn reply(input: &mut impl Read) -> Option<Preview> {
     let total = word(input).ok()?;
+    if total == LOCKED {
+        return Some(Preview::Locked);
+    }
     if total == 0 {
         return None;
     }
@@ -239,7 +274,7 @@ fn reply(input: &mut impl Read) -> Option<(Image, u32)> {
         bgra,
         thumbnail: true,
     };
-    Some((
+    Some(Preview::Page(
         Image {
             frames: vec![(0, bitmap)],
             metadata: String::new(),
@@ -286,14 +321,20 @@ impl Renderer {
     }
 }
 thread_local! {static RENDERER:RefCell<Option<Renderer>>=const{RefCell::new(None)};}
-pub fn render(path: &Path, number: u32, cancel: &AtomicBool) -> Option<(Image, u32)> {
+pub fn render(path: &Path, number: u32, password: &str, cancel: &AtomicBool) -> Option<Preview> {
     let path: Vec<_> = path.as_os_str().encode_wide().collect();
     if path.len() > 32768 || cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let mut req = (path.len() as u32).to_le_bytes().to_vec();
+    if password.len() > 1024 {
+        return None;
+    }
+    let mut req = zeroize::Zeroizing::new(Vec::with_capacity(12 + path.len() * 2 + password.len()));
+    req.extend((path.len() as u32).to_le_bytes());
     req.extend(number.to_le_bytes());
     req.extend(path.into_iter().flat_map(u16::to_le_bytes));
+    req.extend((password.len() as u32).to_le_bytes());
+    req.extend_from_slice(password.as_bytes());
     RENDERER.with(|slot| {
         let mut renderer = slot.take();
         if !renderer.as_mut().is_some_and(|r| r.send(&req)) {

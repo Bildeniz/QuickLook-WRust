@@ -48,6 +48,8 @@ mod archive_list;
 mod grid;
 #[path = "locale.rs"]
 mod locale;
+#[path = "password.rs"]
+mod password;
 #[path = "picture.rs"]
 mod picture;
 #[path = "text.rs"]
@@ -127,6 +129,7 @@ pub type WindowId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewEvent {
+    Unlock(RequestId),
     Playback(RequestId, &'static str),
     MediaStatus(RequestId, bool),
     External(RequestId, String),
@@ -203,6 +206,8 @@ struct WindowState {
     labels: &'static Labels,
     hwnd: Cell<HWND>,
     web: RefCell<Option<Rc<web::Session>>>,
+    prompt: Cell<Option<[HWND; 3]>>,
+    secret: RefCell<Option<super::pdf::Password>>,
     grid: RefCell<Option<grid::Grid>>,
     browser: RefCell<Option<archive_list::Browser>>,
     reader: RefCell<Option<text::Reader>>,
@@ -255,6 +260,8 @@ impl PreviewWindow {
             labels: Labels::current(),
             hwnd: Cell::new(null_mut()),
             web: RefCell::new(None),
+            prompt: Cell::new(None),
+            secret: RefCell::new(None),
             grid: RefCell::new(None),
             browser: RefCell::new(None),
             reader: RefCell::new(None),
@@ -442,6 +449,7 @@ impl PreviewWindow {
                 ShowWindow(self.state.controls.get().content, SW_SHOWNOACTIVATE);
             }
         }
+        password::close(&self.state);
         grid::close(&self.state);
         archive_list::close(&self.state);
         text::close(&self.state);
@@ -838,6 +846,9 @@ unsafe extern "system" fn window_proc(
                 }
                 if (lparam as HWND == controls.content
                     || lparam as HWND == controls.item_name
+                    || state.prompt.get().is_some_and(|[label, input, _]| {
+                        lparam as HWND == label || lparam as HWND == input
+                    })
                     || GetDlgCtrlID(lparam as HWND) == 65)
                     && let Some(palette) = state.palette.get()
                 {
@@ -878,6 +889,10 @@ unsafe extern "system" fn window_proc(
             }
             WM_COMMAND if lparam != 0 && wparam >> 16 == BN_CLICKED as usize => {
                 let command = wparam & 0xffff;
+                if command == password::UNLOCK {
+                    password::submit(state);
+                    return 0;
+                }
                 if command == 63 || command == 64 {
                     grid::find(state, command == 63);
                     return 0;
@@ -1257,6 +1272,7 @@ unsafe fn layout(hwnd: HWND, state: &WindowState) {
             1,
         );
         web::position(state, text);
+        password::position(state, text);
         grid::position(state, text);
         archive_list::position(state, text);
         text::position(state, text);

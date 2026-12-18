@@ -47,6 +47,7 @@ pub struct Stamp {
 
 #[derive(Default)]
 pub struct Content {
+    pub password_prompt: bool,
     pub text: bool,
     pub title: String,
     pub body: String,
@@ -67,6 +68,7 @@ pub enum Work {
         cancel: Arc<AtomicBool>,
         catalog: Arc<Catalog>,
         viewer: Option<String>,
+        password: Option<super::pdf::Password>,
         pdf_page: u32,
         hydrate: bool,
     },
@@ -378,6 +380,7 @@ fn process(job: Work, events: &WakeSender) -> Event {
             cancel,
             catalog,
             viewer,
+            password,
             pdf_page,
             hydrate,
         } => {
@@ -387,7 +390,11 @@ fn process(job: Work, events: &WakeSender) -> Event {
                     id,
                     &cancel,
                     &catalog,
-                    (viewer.as_deref(), pdf_page),
+                    (
+                        viewer.as_deref(),
+                        pdf_page,
+                        password.as_ref().map_or("", |s| s.as_str()),
+                    ),
                     hydrate,
                     |body| {
                         if !cancel.load(Ordering::Acquire) {
@@ -420,7 +427,7 @@ fn inspect(
     id: RequestId,
     cancel: &Arc<AtomicBool>,
     catalog: &Catalog,
-    (viewer, pdf_page): (Option<&str>, u32),
+    (viewer, pdf_page, password): (Option<&str>, u32, &str),
     hydrate: bool,
     progress: impl Fn(String),
 ) -> Content {
@@ -518,17 +525,37 @@ fn inspect(
             ..Content::default()
         };
     }
-    if rendered.display == Display::Pdf
-        && viewer.is_none()
-        && bytes.starts_with(b"%PDF-")
-        && let Some((image, total)) = super::pdf::render(path, pdf_page.max(1), cancel)
-    {
+    if rendered.display == Display::Pdf && viewer.is_none() && bytes.starts_with(b"%PDF-") {
         let n = pdf_page.max(1);
+        let (image, total) = match super::pdf::render(path, n, password, cancel) {
+            Some(super::pdf::Preview::Page(image, total)) => (image, total),
+            Some(super::pdf::Preview::Locked) => {
+                return Content {
+                    title,
+                    password_prompt: true,
+                    body: if password.is_empty() {
+                        "Enter the PDF password."
+                    } else {
+                        "Incorrect password. Try again."
+                    }
+                    .into(),
+                    ..Content::default()
+                };
+            }
+            None => {
+                return Content {
+                    title,
+                    body: "Unable to preview this PDF.".into(),
+                    actions: super::pdf::actions(1, 1),
+                    ..Content::default()
+                };
+            }
+        };
         let mut actions = super::pdf::actions(n, total);
         actions.extend(rendered.actions);
         return Content {
-            title,
-            body: format!("Page {n} of {total}"),
+            title: format!("Page {n} of {total}  ·  {title}"),
+            body: String::from("PDF"),
             image: Some(image),
             actions,
             stamp: Some(file_stamp),
@@ -641,6 +668,7 @@ fn inspect(
         }
     }
     Content {
+        password_prompt: false,
         title,
         body,
         image,
@@ -878,6 +906,7 @@ mod tests {
             cancel: cancel.clone(),
             catalog,
             viewer: None,
+            password: None,
             pdf_page: 0,
             hydrate: false,
         }));

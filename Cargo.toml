@@ -42,6 +42,7 @@ mp4 = "0.14"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 tempfile = "3"
 pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
+zeroize = "1.9.1"
 
 [build-dependencies]
 embed-resource = "3.0.12"

@@ -40,7 +40,7 @@ mail = EmailMessage()
 mail.set_content('<h1>Offline archive</h1><img src="cid:local">', subtype="html")
 mail.add_related((root / "scan.png").read_bytes(), "image", "png", cid="<local>")
 (root / "test.mht").write_bytes(mail.as_bytes())
-for name, count in [("one.pdf", 1), ("noext", 1), ("long.pdf", 200), ("locked.pdf", 1)]:
+for name, count in [("one.pdf", 1), ("noext", 1), ("long.pdf", 200), ("locked.pdf", 2)]:
     doc = canvas.Canvas(str(root / name), encrypt="sample" if name.startswith("locked") else None)
     for i in range(count):
         doc.setPageRotation(90 if i % 2 else 0)
@@ -153,6 +153,8 @@ def capture(name):
             u.ReleaseDC(hwnd, dc)
         return True
     u.EnumWindows(visit, 0)
+    if name == "locked.pdf":
+        return observed["parent"]
     if check and name == "small.csv":
         assert observed.get("grid"), "CSV failed to take keyboard focus"
     if check and name in ("one.pdf","long.pdf","noext"):
@@ -173,6 +175,64 @@ def capture(name):
 
 
 
+def unlock(first):
+    u = c.WinDLL("user32")
+    start_mark = len(events())
+    parent = capture("locked.pdf")
+
+    def text(hwnd):
+        buf = c.create_unicode_buffer(512)
+        u.SendMessageW(hwnd, 13, len(buf), buf)
+        return buf.value
+
+    def submit(value, click=False):
+        edit = u.GetDlgItem(parent, 71)
+        assert edit and u.IsWindowVisible(edit)
+        assert u.GetWindowLongW(edit, -16) & 0x20  # ES_PASSWORD
+        u.SendMessageW(edit, 12, 0, c.c_wchar_p(value))
+        mark = len(events())
+        if click:
+            u.SendMessageW(u.GetDlgItem(parent, 72), 0xf5, 0, 0)
+        else:
+            u.PostMessageW(edit, 0x100, 13, 1)
+        for _ in range(500):
+            for item in events()[mark:]:
+                if item["event"] == "content_committed":
+                    return round(item["duration_us"]/1000, 2)
+            time.sleep(.01)
+        raise AssertionError("Password submission timed out")
+
+    assert "Enter the PDF password" in text(u.GetDlgItem(parent, 70))
+    assert all(p.name().lower() != "msedgewebview2.exe" for p in host.children(recursive=True))
+    if first:
+        submit("wrong", click=True)
+        assert "Incorrect password" in text(u.GetDlgItem(parent, 70))
+    elapsed = submit("sample")
+    assert not u.GetDlgItem(parent, 71) and "Page 1 of 2" in text(parent), text(parent)
+    if first:
+        u.PostMessageW(parent, 0x100, 0x22, 1)
+        for _ in range(200):
+            if "Page 2 of 2" in text(parent):
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError("Protected page navigation failed")
+        time.sleep(3.4)
+        assert not host.children(recursive=True), "PDF helper exceeded idle lease"
+        u.PostMessageW(parent, 0x100, 0x21, 1)
+        for _ in range(200):
+            if "Page 1 of 2" in text(parent):
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError("Password lost after worker exit")
+    children = host.children(recursive=True)
+    assert len(children) == 1 and any(Path(m.path).name.lower() == "pdfium.dll"
+                                      for m in children[0].memory_maps())
+    assert not any(e["event"] == "navigation_completed" for e in events()[start_mark:])
+    return elapsed
+
+
 def events():
     return [json.loads(line) for line in trace.read_bytes().split(b"\n")[:-1]]
 
@@ -186,6 +246,7 @@ try:
     print("private MiB, summed RSS MiB, processes", memory(), flush=True)
     for name in os.environ.get("CASES", "small.csv large.csv test.md test.html one.pdf noext long.pdf locked.pdf broken.pdf").split():
         times = []
+        unlocks = []
         cpu = host.cpu_times()
         samples = []
         for i in range(int(os.environ.get("RUNS", "1"))):
@@ -198,7 +259,7 @@ try:
                 need = "media_ready"
             elif name in ("movie.mp4", "movie.webm", "long-video.mp4"):
                 need = "playing_muted" if muted else "playing"
-            elif name.endswith((".html", ".mermaid", ".adoc", ".rst", ".mht")) or name == "locked.pdf":
+            elif name.endswith((".html", ".mermaid", ".adoc", ".rst", ".mht")):
                 need = "navigation_completed"
             for _ in range(300):
                 items = events()[mark:]
@@ -212,12 +273,15 @@ try:
             else:
                 print("MISSING", name, [e["event"] for e in items], flush=True)
             time.sleep(.8 if not i else .12)
+            if name == "locked.pdf":
+                samples.append(memory())
+                unlocks.append(unlock(i == 0))
             samples.append(memory())
             if not i and name in ("one.pdf", "long.pdf", "noext") and "EXPECT_PDFIUM" in os.environ:
                 loaded = any(Path(m.path).name.lower() == "pdfium.dll"
                              for child in host.children(recursive=True) for m in child.memory_maps())
                 assert loaded == (os.environ["EXPECT_PDFIUM"] == "1"), (name, loaded)
-            if not i:
+            if not i and name != "locked.pdf":
                 capture(name)
             if end and name == "long-video.mp4":
                 for _ in range(250):
@@ -230,6 +294,9 @@ try:
             command("--close")
             if not end:
                 raise AssertionError(f"No {need} for {name}")
+        if unlocks:
+            print("Password accepted to page commit (ms)", unlocks, "median",
+                  statistics.median(unlocks), "p95", sorted(unlocks)[math.ceil(len(unlocks)*.95)-1])
         if len(times) > 1:
             warm = sorted(times[1:])
             print("first / repeat median / repeat p95", times[0], statistics.median(warm),
