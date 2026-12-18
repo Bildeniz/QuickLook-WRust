@@ -2,7 +2,7 @@
 
 <img src="assets/rusty-quicklook.png" alt="Rusty Quicklook logo" width="128" height="128">
 
-Rusty Quicklook is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows x64 with MSVC and displays text, file and folder information, drive capacity, thumbnails and images.
+Rusty Quicklook is a native Windows file preview app written in Rust. Select a file in Explorer and press Space to preview it. The current alpha targets Windows 11 x64. The [platform matrix](docs/platforms.md) distinguishes the tested desktop from proposed release targets, including Windows 10 and ARM64 compatibility probes.
 
 The project aims to open previews faster and use less memory than QuickLook. The [roadmap](progress.md) tracks the native viewer runtime, upcoming renderers and matched performance comparisons.
 
@@ -10,13 +10,18 @@ The project aims to open previews faster and use less memory than QuickLook. The
 
 When upgrading from QuickLook-WRust, quit the previous tray app before launching Rusty Quicklook. Existing settings remain in the same folder. If startup was enabled, toggle it off and back on in the new app to register the renamed executable.
 
-Use the Microsoft C++ build tools with a Windows SDK and Rust 1.88 or later. CI pins Rust 1.100.1.
+Use the Microsoft C++ build tools with a Windows SDK and Rust 1.89 or later. CI pins Rust 1.100.1.
 
 ```powershell
-cargo build --release --locked
+cargo build --release --locked --bins
+# Optional x64 PDFium profile, including encrypted PDFs (Python 3.10+)
+python scripts/stage-pdfium.py --directory target/release
+python scripts/platform-probe.py --require-pdfium
 ./target/release/rusty-quicklook.exe
 ./target/release/rusty-quicklook.exe --invoke 'C:/example/notes.txt'
 ```
+
+For a build without PDFium, omit both Python commands. The staging script downloads the pinned runtime and license notices. Without a verified DLL, basic PDF previews use Windows.Data.Pdf. The [platform probe](scripts/platform-probe.py) can also inspect a build without requiring PDFium when run without arguments.
 
 In Explorer, select a file and press Space. Use the tray menu to choose a file, open settings, reload settings, restart or quit. The preview exposes native window controls, pin, default open and a More menu. F5 reloads, F11 toggles fullscreen, and Escape closes the active preview. Holding Space for 750 ms can close its transient preview on release.
 
@@ -26,7 +31,7 @@ A second invocation sends its command to the current per-user Windows session. T
 
 The English preview starts with **Always on top** enabled unless your settings specify `"topmost": false`. **Pin** keeps the current file in its own window. **More** offers other enabled viewers for the current file. Choosing **Reopen as File information** or **Reopen as Text** affects only that preview. F5 restores automatic viewer selection.
 
-External viewers are off by default. The [native plugin contract](docs/plugin-protocol.md) describes the registry, digest approvals, settings overrides and isolated worker process. The [example worker](examples/preview_worker.rs) returns a document and a line navigation action. Document pages and media playback are upcoming milestones.
+External viewers are off by default. The [native plugin contract](docs/plugin-protocol.md) describes the registry, digest approvals, settings overrides and isolated worker process. The [example worker](examples/preview_worker.rs) returns a document and a line navigation action. The standard Markdown path uses Rich Edit. HTML, full document views and media playback use the WebView2 Runtime on demand. Playable streams depend on available codecs.
 
 Keep `rusty-quicklook-thumbnail.exe` beside `rusty-quicklook.exe` for image previews and embedded design thumbnails. This bundled worker decodes known PNG previews in CDR, FIG, KRA, PDN, PIP, PIX, Sketch, XD and XMind containers up to 32 MiB. It returns at most 512 × 512 pixels. Files without a usable preview fall back to the Windows thumbnail cache or a shell icon. Thumbnail actions in **More** include zoom, fit, inversion, copy and PNG export.
 

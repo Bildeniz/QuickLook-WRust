@@ -5,6 +5,19 @@ on:
   pull_request:
 
 jobs:
+  minimum-rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check declared minimum Rust version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].rust_version
+          if (!$version) { throw "Missing rust-version" }
+          rustup toolchain install $version --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$version" check --locked --all-targets
+
   windows:
     runs-on: windows-latest
     steps:
