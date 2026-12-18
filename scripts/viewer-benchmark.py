@@ -16,7 +16,7 @@ import psutil
 from reportlab.pdfgen import canvas
 from PIL import Image
 
-exe = Path("target/release/rusty-quicklook.exe").resolve(strict=True)
+exe = Path(os.getenv("PREVIEW_EXE", "target/release/rusty-quicklook.exe")).resolve(strict=True)
 parent = Path("artifacts/native-smoke")
 parent.mkdir(parents=True, exist_ok=True)
 root = Path(tempfile.mkdtemp(dir=parent)).resolve()
@@ -190,7 +190,7 @@ try:
         samples = []
         for i in range(int(os.environ.get("RUNS", "1"))):
             mark = len(events()) if trace.exists() else 0
-            command("--invoke", root / name)
+            command("--invoke", Path(os.getenv("FIXTURES", root)) / name)
             need = "content_committed"
             if name == "unsupported.mp4":
                 need = "media_failed"
@@ -213,6 +213,10 @@ try:
                 print("MISSING", name, [e["event"] for e in items], flush=True)
             time.sleep(.8 if not i else .12)
             samples.append(memory())
+            if not i and name in ("one.pdf", "long.pdf", "noext") and "EXPECT_PDFIUM" in os.environ:
+                loaded = any(Path(m.path).name.lower() == "pdfium.dll"
+                             for child in host.children(recursive=True) for m in child.memory_maps())
+                assert loaded == (os.environ["EXPECT_PDFIUM"] == "1"), (name, loaded)
             if not i:
                 capture(name)
             if end and name == "long-video.mp4":
@@ -226,6 +230,10 @@ try:
             command("--close")
             if not end:
                 raise AssertionError(f"No {need} for {name}")
+        if len(times) > 1:
+            warm = sorted(times[1:])
+            print("first / repeat median / repeat p95", times[0], statistics.median(warm),
+                  warm[math.ceil(len(warm)*.95)-1], flush=True)
         cost = host.cpu_times()
         print("Host CPU ms/run", round(1000*(cost.user+cost.system-cpu.user-cpu.system)/len(times), 2))
         if times:

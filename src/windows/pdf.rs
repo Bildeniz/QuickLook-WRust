@@ -1,5 +1,6 @@
 //! Render one page on a worker, keeping WinRT handles out of window state.
 use super::{design::Image, shell_art::Bitmap, viewers::MenuAction};
+use pdfium_render::prelude::{PdfBitmapFormat, PdfRenderConfig, Pdfium};
 use rusty_quicklook::sdk::{Action, NavigationTarget};
 use std::{
     path::Path,
@@ -14,6 +15,68 @@ use windows::{
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
     core::HSTRING,
 };
+
+fn load_pdfium() -> Option<Pdfium> {
+    use sha2::{Digest, Sha256};
+    use std::os::windows::fs::OpenOptionsExt;
+    let dll = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("runtimes/pdfium/pdfium.dll");
+    let mut file = std::fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&dll)
+        .ok()?;
+    if file.metadata().ok()?.len() != 8073216 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash).ok()?;
+    if format!("{:x}", hash.finalize())
+        != "6cf559f7cfc9b780802a2416494b3b3043f67be8e09b08037a3b35e6a7002f8b"
+    {
+        return None;
+    }
+    Some(Pdfium::new(Pdfium::bind_to_library(dll).ok()?))
+}
+
+fn draw_pdfium(engine: &Pdfium, path: &Path, number: u32) -> Option<(Bitmap, u32)> {
+    let doc = engine.load_pdf_from_file(path, None).ok()?;
+    let total = u32::try_from(doc.pages().len()).ok()?;
+    if !(1..=total).contains(&number) {
+        return None;
+    }
+    let page = doc.pages().get((number - 1) as i32).ok()?;
+    let (w, h) = (page.width().value, page.height().value);
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let dim = |n: f32| (n / w.max(h) * 1280.0).round().clamp(1.0, 1280.0) as i32;
+    let config = PdfRenderConfig::new()
+        .set_target_size(dim(w), dim(h))
+        .set_format(PdfBitmapFormat::BGRA)
+        .set_reverse_byte_order(false);
+    let pixels = page.render_with_config(&config).ok()?;
+    let (width, height) = (pixels.width() as u32, pixels.height() as u32);
+    if width.max(height) > 1280 {
+        return None;
+    }
+    let bgra = pixels.as_raw_bytes();
+    if bgra.len() != crate::thumbnail::image_size(width, height)? {
+        return None;
+    }
+    Some((
+        Bitmap {
+            width,
+            height,
+            bgra,
+            thumbnail: true,
+        },
+        total,
+    ))
+}
+
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -127,9 +190,14 @@ pub fn serve() -> io::Result<()> {
             }
         }
     });
+    let engine = load_pdfium();
     let mut out = io::stdout().lock();
     while let Ok((path, page)) = rx.recv_timeout(Duration::from_secs(3)) {
-        let Some((bitmap, total)) = draw(Path::new(&path), page) else {
+        let result = match &engine {
+            Some(engine) => draw_pdfium(engine, Path::new(&path), page),
+            None => draw(Path::new(&path), page),
+        };
+        let Some((bitmap, total)) = result else {
             out.write_all(&0u32.to_le_bytes())?;
             out.flush()?;
             break;

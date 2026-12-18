@@ -370,3 +370,18 @@ Use cheap controller and viewer microbenchmarks in routine CI, an A/B smoke suit
 - [ ] **P9-03 — Keep revisions and evidence reproducible.** Record release history, source references, test data versions, benchmark runs, feature deltas and supported SDK versions. Schedule revalidation when changing OS, shell or codec assumptions. Pass when an issue can be tied to a tested build and rerun using the ledger and fixture recipe.
 
 Completion means the documented release scope is traceable to tested behavior and artifacts. Keep [agents.md](agents.md) as the reference specification and use this roadmap to show implementation progress, decision results and the evidence supporting checked tasks.
+
+### PDFium prototype on Windows x64
+
+Build with `cargo build --release --locked --bins --target-dir target/pdf-trial` and stage the pinned non-V8 DLL and license notices with `python scripts/stage-pdfium.py`. The helper verifies the DLL before binding. Missing or rejected binaries select Windows.Data.Pdf. A deliberately incorrect same-size DLL passed the Windows fallback UI check.
+
+Local release diagnostic against Rusty Quicklook 377f86f, Windows/PDFium/PDFium/Windows order. Run scripts/viewer-benchmark.py with PREVIEW_EXE pointing at the respective executable, EXPECT_PDFIUM set to 0 or 1, FIXTURES pointing to the same generated fixture directory, CASES set to "one.pdf long.pdf" and RUNS=21. Module checks confirmed the renderer. Times cover preview_visible to content_committed, excluding input and final presentation. Each fresh host opened the single-page fixture first, then a 200-page document with the helper warm. Each repeat statistic excludes the first sample per file.
+
+| Engine | First page in fresh host (ms) | One-page repeat median / p95 (ms) | 200-page repeat median / p95 (ms) | Highest sampled tree private MiB | Idle / 5 s after close MiB |
+|---|---|---|---|---|---|
+| Windows | 263.2 | 32 / 41.1 | 36.45 / 43.3 | 87.81 | 2.29 / 3.81 |
+| PDFium | 177.3 | 3.05 / 4.8 | 2.8 / 3.9 | 9.90 | 2.29 / 3.93 |
+| PDFium | 33.4 | 2.8 / 5.4 | 3.35 / 4.4 | 10.14 | 2.30 / 3.91 |
+| Windows | 177.2 | 27.5 / 33.4 | 31.1 / 36.2 | 89.18 | 2.28 / 3.82 |
+
+All four hosts released child processes within five seconds. Separate UI checks covered blue pixels, white background, extensionless detection and PgDn. Password-protected previews still use WebView2 (243.47 MiB sampled in one run). Cold latency remains variable. These synthetic diagnostics do not establish peak memory, private working set or a comparison against upstream QuickLook.
