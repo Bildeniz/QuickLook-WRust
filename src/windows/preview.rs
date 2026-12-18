@@ -1,5 +1,8 @@
 use super::{shell_art::Bitmap, viewers::MenuAction};
-use rusty_quicklook::{controller::RequestId, sdk::Action};
+use rusty_quicklook::{
+    controller::RequestId,
+    sdk::{self, Action},
+};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::size_of;
@@ -49,6 +52,7 @@ mod locale;
 mod picture;
 #[path = "text.rs"]
 mod text;
+pub(crate) use text::simple_markdown;
 #[path = "web.rs"]
 mod web;
 use locale::Labels;
@@ -123,6 +127,7 @@ pub type WindowId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewEvent {
+    Playback(RequestId, &'static str),
     MediaStatus(RequestId, bool),
     External(RequestId, String),
     WebReady(RequestId),
@@ -362,6 +367,9 @@ impl PreviewWindow {
     pub fn confirm_link(&self, u: String) {
         web::confirm(self.state.hwnd.get(), u)
     }
+    pub fn has_page(&self, n: u32) -> bool {
+        self.state.actions.borrow().iter().any(|a|matches!(a.action,Action::Navigate{target:sdk::NavigationTarget::Page{number}} if n==number))
+    }
     pub fn set_actions(&self, request: RequestId, actions: Vec<MenuAction>) {
         debug_assert_eq!(self.state.id, request.window);
         self.state.request.set(request);
@@ -422,7 +430,7 @@ impl PreviewWindow {
 
     pub fn set_text(&self, title: &str, body: String, settings: TextSettings) {
         self.set_content(title, "");
-        if !text::open(&self.state, title, body, settings) {
+        if !text::open(&self.state, title, body, settings, false) {
             self.set_content(title, "Text viewer unavailable.");
         }
     }
@@ -636,6 +644,32 @@ impl Drop for PreviewWindow {
     }
 }
 
+fn turn_page(s: &WindowState, back: bool) -> bool {
+    let items = s.actions.borrow();
+    let mut pdf = false;
+    for entry in items.iter() {
+        match entry.action {
+            Action::Navigate {
+                target: sdk::NavigationTarget::Page { .. },
+            } if entry
+                .label
+                .starts_with(if back { "Previous page" } else { "Next page" }) =>
+            {
+                emit(s, |_| {
+                    PreviewEvent::Viewer(s.request.get(), entry.action.clone())
+                });
+                return true;
+            }
+            Action::Reopen { ref viewer }
+                if viewer == "builtin.pdf" && entry.label.starts_with("Full PDF") =>
+            {
+                pdf = true
+            }
+            _ => {}
+        }
+    }
+    pdf
+}
 /// Handle text shortcuts only inside the focused reader, then standard Tab navigation.
 pub fn translate_dialog_message(message: &MSG) -> bool {
     if message.hwnd.is_null() || message.message != WM_KEYDOWN {
@@ -834,6 +868,9 @@ unsafe extern "system" fn window_proc(
             }
             WM_MOUSEWHEEL if picture::has_thumbnail(state) => {
                 let delta = (wparam >> 16) as i16;
+                if delta != 0 && wparam & 8 == 0 && turn_page(state, delta > 0) {
+                    return 0;
+                }
                 if delta != 0 {
                     picture::command(state, if delta > 0 { ZOOM_IN } else { ZOOM_OUT });
                 }
@@ -1547,8 +1584,12 @@ unsafe fn initial_bounds(origin: HWND, dpi: u32) -> (i32, i32, i32, i32) {
     let bounds = info.rcWork;
     let area_width = bounds.right - bounds.left;
     let area_height = bounds.bottom - bounds.top;
-    let width = width.min(area_width);
-    let height = height.min(area_height);
+    let width = (area_width * 74 / 100)
+        .clamp(width, scaled(1440, dpi))
+        .min(area_width);
+    let height = (area_height * 86 / 100)
+        .clamp(height, scaled(1180, dpi))
+        .min(area_height);
     (
         bounds.left + (area_width - width) / 2,
         bounds.top + (area_height - height) / 2,

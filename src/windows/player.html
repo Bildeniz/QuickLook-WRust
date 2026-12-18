@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' data:; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src file: data:; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>
 :root{{color-scheme:dark;font:14px "Segoe UI";background:#111720;color:#e2e7ee}}
 body{{margin:0}}main{{height:calc(100vh - 52px);display:grid;place-items:center;overflow:hidden;background:#0c1016}}
@@ -32,7 +32,9 @@ function ready(){{
   }}
 }}
 p.onloadeddata=ready;
-p.onerror=()=>{{label.hidden=false;label.textContent="Unsupported codec or damaged media. Media info is still available.";document.title="Unavailable"}};
+p.onended=()=>document.title="Ended";
+p.onplaying=()=>document.title=p.muted?"Playing muted":"Playing";
+p.onerror=()=>{{label.hidden=false;label.textContent=({{1:"Playback stopped.",2:"Could not read the media file.",3:"Decoding failed. The stream may be damaged or unsupported.",4:"Unsupported format or codec."}})[p.error?.code]||"Media could not be loaded.";document.title="Unavailable"}};
 if(p.error)p.onerror();else if(p.readyState>=2)ready();
 loop.onclick=()=>{{p.loop=!p.loop;loop.setAttribute('aria-pressed',p.loop)}};
 fit.onclick=()=>{{p.style.objectFit=p.style.objectFit==='cover'?'contain':'cover';fit.textContent=p.style.objectFit==='cover'?'Contain':'Fit'}};

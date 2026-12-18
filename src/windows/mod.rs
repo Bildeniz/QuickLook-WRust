@@ -6,6 +6,7 @@ mod image_actions;
 mod info;
 mod keyboard;
 mod media;
+mod pdf;
 mod preview;
 mod sandbox;
 pub mod selection;
@@ -170,6 +171,7 @@ struct DirectoryRequest {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Flags {
+    pdf_page: u32,
     topmost: bool,
     pinned: bool,
     hydrate: bool,
@@ -196,6 +198,11 @@ struct App {
 }
 
 pub fn run() -> io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-pdf-worker"))
+    {
+        return pdf::serve();
+    }
+
     let started = Instant::now();
     let directory = data_directory()?;
     let mut arguments = std::env::args_os().skip(1).peekable();
@@ -448,7 +455,9 @@ impl App {
                         .ui
                         .set_picture(content.picture, content.online, content.image);
                     if let Some(page) = content.web {
-                        window.ui.set_web(&content.title, *page);
+                        window
+                            .ui
+                            .set_web(&content.title, *page, self.settings.mute_videos);
                     } else if let Some(table) = content.table {
                         window.ui.set_table(&content.title, *table);
                     } else if let Some(tree) = content.archive {
@@ -512,6 +521,7 @@ impl App {
         let flags = Flags {
             topmost: request.topmost,
             pinned: request.pinned,
+            pdf_page: 0,
             hydrate: false,
         };
         if matches!(
@@ -593,6 +603,10 @@ impl App {
             .find_map(|(&id, window)| (window.ui.hwnd() == event.origin).then_some(id));
         let active = self.controller.active();
         match action {
+            Action::Toggle
+                if local
+                    .and_then(|id| self.windows.get(&id))
+                    .is_some_and(|w| w.ui.typing()) => {}
             Action::Toggle => {
                 self.hold_origin = None;
                 if let Some(id) = local.filter(|&id| !self.controller.is_pinned(id)) {
@@ -625,7 +639,7 @@ impl App {
                             if !self
                                 .windows
                                 .get(&id)
-                                .is_some_and(|w| w.ui.archive_focused())
+                                .is_some_and(|w| w.ui.archive_focused() || w.ui.owns_enter())
                             {
                                 self.open_target(id);
                             }
@@ -785,8 +799,11 @@ impl App {
                     cancel: Arc::clone(&cancel),
                     viewer,
                     hydrate: flags.hydrate,
+                    pdf_page: flags.pdf_page,
                     catalog: Arc::clone(&self.catalog),
                 });
+                let activate_table = document::matches(&path, &["csv", "tsv", "psv"])
+                    && (origin == 0 || foreground() == origin);
                 let created = if let Some(window) = self.windows.get_mut(&request.window) {
                     window.share.take();
                     window.cancel = Arc::clone(&cancel);
@@ -843,6 +860,12 @@ impl App {
                 if created && let Some(window) = self.windows.get(&request.window) {
                     window.ui.show();
                 }
+                if activate_table
+                    && (created || origin != 0)
+                    && let Some(window) = self.windows.get(&request.window)
+                {
+                    window.ui.activate_table();
+                }
                 self.log("preview_visible", Some(request), Some(started.elapsed()));
                 self.tray.watch_active(true);
                 if !queued {
@@ -887,6 +910,14 @@ impl App {
 
     fn preview_event(&mut self, event: PreviewEvent) {
         let result = match event {
+            PreviewEvent::Playback(request, stage) => {
+                if self.controller.accepts(request)
+                    && let Some(window) = self.windows.get(&request.window)
+                {
+                    self.log(stage, Some(request), Some(window.started.elapsed()));
+                }
+                Ok(())
+            }
             PreviewEvent::MediaStatus(request, ok) => {
                 if self.controller.accepts(request)
                     && let Some(window) = self.windows.get(&request.window)
@@ -1025,6 +1056,23 @@ impl App {
                 .windows
                 .get(&id)
                 .is_some_and(|window| window.ui.go_to_line(*number)),
+            ViewerAction::Navigate {
+                target: NavigationTarget::Page { number },
+            } if self
+                .windows
+                .get(&id)
+                .is_some_and(|w| w.ui.has_page(*number)) =>
+            {
+                let change = self.controller.reload(id);
+                self.change(
+                    change,
+                    0,
+                    Flags {
+                        pdf_page: *number,
+                        ..Default::default()
+                    },
+                ) == Outcome::Applied
+            }
             ViewerAction::Navigate { .. } => false,
         }
     }
@@ -1113,8 +1161,9 @@ impl App {
                     self.log("startup_setting_unavailable", None, None);
                 }
             }
-            tray::AUTO_RELOAD | tray::CLOSE_ON_FOCUS | tray::TOPMOST => {
+            tray::MUTE_VIDEOS | tray::AUTO_RELOAD | tray::CLOSE_ON_FOCUS | tray::TOPMOST => {
                 match action {
+                    tray::MUTE_VIDEOS => self.settings.mute_videos = !self.settings.mute_videos,
                     tray::AUTO_RELOAD => self.settings.auto_reload = !self.settings.auto_reload,
                     tray::CLOSE_ON_FOCUS => {
                         self.settings.close_on_lost_focus = !self.settings.close_on_lost_focus

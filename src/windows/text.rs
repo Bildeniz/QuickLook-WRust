@@ -17,6 +17,7 @@ pub(super) struct Reader {
     previous: Vec<usize>,
     line: usize,
     options: TextSettings,
+    markdown: bool,
     syntax: bool,
     rtl: bool,
 }
@@ -179,7 +180,9 @@ fn highlight(out: &mut String, mut s: &str) {
 }
 
 fn format_page(reader: &Reader, palette: Option<Palette>) -> String {
-    let mut out = String::from(r"{\rtf1\ansi\uc1{\fonttbl{\f0\fmodern Consolas;}}{\colortbl;");
+    let mut out = String::from(
+        r"{\rtf1\ansi\uc1{\fonttbl{\f0\fmodern Consolas;}{\f1\fswiss Segoe UI;}}{\colortbl;",
+    );
     let colors = match palette {
         Some(p) if p == DARK => [
             p.text,
@@ -205,6 +208,12 @@ fn format_page(reader: &Reader, palette: Option<Palette>) -> String {
     write!(out, "}}\\f0\\fs{}\\cf1 ", o.font_size.clamp(8, 48) * 3 / 2).unwrap();
     if reader.rtl {
         out.push_str("\\rtlpar\\qr ");
+    }
+    if reader.markdown {
+        out.push_str(r"\f1\fs24\li240\ri240\sa120 ");
+        out.push_str(&reader.text);
+        out.push_str("}\0");
+        return out;
     }
     let current = page(&reader.text[reader.start..]);
     for (i, line) in current.split('\n').enumerate() {
@@ -233,7 +242,7 @@ pub(super) fn refresh(state: &WindowState) {
     let params = [0u32, 0];
     // SAFETY: synchronous owner-thread messages, buffers live through each call.
     unsafe {
-        if r.text.len() > PAGE {
+        if !r.markdown && r.text.len() > PAGE {
             let more = if r.start + page(&r.text[r.start..]).len() < r.text.len() {
                 " · Ctrl+PgDn"
             } else {
@@ -284,7 +293,13 @@ pub(super) fn refresh(state: &WindowState) {
     }
 }
 
-pub(super) fn open(state: &WindowState, title: &str, body: String, options: TextSettings) -> bool {
+pub(super) fn open(
+    state: &WindowState,
+    title: &str,
+    body: String,
+    options: TextSettings,
+    markdown: bool,
+) -> bool {
     static READY: OnceLock<bool> = OnceLock::new();
     // SAFETY: only the OS Rich Edit library is loaded. Keep its class registered
     // for the process lifetime. The preview parent owns and destroys the child.
@@ -320,7 +335,8 @@ pub(super) fn open(state: &WindowState, title: &str, body: String, options: Text
         ShowWindow(state.controls.get().content, SW_HIDE);
         state.reader.replace(Some(Reader {
             edit,
-            syntax: body.len() <= 512 * 1024 && code(title, &body),
+            markdown,
+            syntax: !markdown && body.len() <= 512 * 1024 && code(title, &body),
             title: title.to_owned(),
             text: body,
             start: 0,
@@ -369,6 +385,11 @@ pub(super) fn position(state: &WindowState, rect: RECT) {
 pub(super) fn menu(state: &WindowState, append: &impl Fn(u32, usize, &str)) {
     let slot = state.reader.borrow();
     let Some(r) = slot.as_ref() else { return };
+    if r.markdown {
+        append(0, 38, "Select all");
+        append(0, 39, "Copy selection");
+        return;
+    }
     let check = |enabled| if enabled { MF_CHECKED } else { 0 };
     if !r.previous.is_empty() {
         append(0, 30, "Previous page")
@@ -427,6 +448,9 @@ pub(super) fn shortcut(message: &MSG) -> bool {
 pub(super) fn command(state: &WindowState, id: usize) {
     let mut slot = state.reader.borrow_mut();
     let Some(r) = slot.as_mut() else { return };
+    if r.markdown && !matches!(id, 38 | 39) {
+        return;
+    }
     let old = r.options;
     match id {
         30 => {
@@ -526,4 +550,108 @@ mod tests {
             assert!(out.contains(token))
         }
     }
+}
+
+/// Emit only fixed RTF controls. All document text goes through literal().
+/// Defer interactive and layout-heavy features to the full renderer.
+pub(crate) fn simple_markdown(source: &str) -> Option<String> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    if source.len() > 16384 || source.starts_with("---\n") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut lists: Vec<Option<u64>> = vec![];
+    let mut depth = 0usize;
+    for event in Parser::new_ext(
+        source,
+        Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_TASKLISTS,
+    ) {
+        match event {
+            Event::Start(tag) => {
+                depth += 1;
+                if depth > 24 {
+                    return None;
+                }
+                match tag {
+                    Tag::Heading { level, .. } => {
+                        let size = match level as u8 {
+                            1 => 42,
+                            2 => 36,
+                            3 => 31,
+                            _ => 27,
+                        };
+                        write!(out, "{{\\sb180\\b\\fs{size} ").ok()?;
+                    }
+                    Tag::Paragraph => out.push('{'),
+                    Tag::Strong => out.push_str(r"{\b "),
+                    Tag::Emphasis => out.push_str(r"{\i "),
+                    Tag::Strikethrough => out.push_str(r"{\strike "),
+                    Tag::BlockQuote(_) => out.push_str(r"{\li540\cf2 "),
+                    Tag::CodeBlock(kind) => {
+                        if matches!(kind,pulldown_cmark::CodeBlockKind::Fenced(ref lang) if lang.as_ref()=="mermaid")
+                        {
+                            return None;
+                        }
+                        out.push_str(r"{\f0\fs21\cf2\li400 ");
+                    }
+                    Tag::List(start) => {
+                        lists.push(start);
+                        out.push('{');
+                    }
+                    Tag::Item => {
+                        write!(out, "{{\\li{} ", 240 + 240 * lists.len()).ok()?;
+                        match lists.last_mut()? {
+                            Some(n) => {
+                                write!(out, "{}. ", n).ok()?;
+                                *n = n.saturating_add(1)
+                            }
+                            None => out.push_str(r"\bullet  "),
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            Event::End(tag) => {
+                depth = depth.checked_sub(1)?;
+                if matches!(tag, TagEnd::List(_)) {
+                    lists.pop();
+                }
+                if matches!(
+                    tag,
+                    TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock
+                ) {
+                    out.push_str(r"\par ")
+                }
+                out.push('}');
+            }
+            Event::Text(v) => {
+                for (i, line) in v.split('\n').enumerate() {
+                    if i > 0 {
+                        out.push_str(r"\line ")
+                    }
+                    literal(&mut out, line);
+                }
+            }
+            Event::Code(v) => {
+                out.push_str(r"{\f0\cf2 ");
+                literal(&mut out, &v);
+                out.push('}')
+            }
+            Event::HardBreak => out.push_str(r"\line "),
+            Event::SoftBreak => out.push(' '),
+            Event::Rule => out.push_str(r"\emdash\par "),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+#[test]
+fn fast_markdown_is_literal_and_defers_links() {
+    let text = simple_markdown("# Title\n\n**Hello** \x60\\object{X}\x60").unwrap();
+    assert!(text.contains(r"\b Hello") && text.contains(r"\\object\{X\}"));
+    assert!(simple_markdown("[link](https://example.org)").is_none());
+    assert!(simple_markdown("![img](a.png)").is_none());
 }

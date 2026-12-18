@@ -67,6 +67,7 @@ pub enum Work {
         cancel: Arc<AtomicBool>,
         catalog: Arc<Catalog>,
         viewer: Option<String>,
+        pdf_page: u32,
         hydrate: bool,
     },
     Check(RequestId, PathBuf, Arc<AtomicBool>),
@@ -377,6 +378,7 @@ fn process(job: Work, events: &WakeSender) -> Event {
             cancel,
             catalog,
             viewer,
+            pdf_page,
             hydrate,
         } => {
             if !cancel.load(Ordering::Acquire) {
@@ -385,7 +387,7 @@ fn process(job: Work, events: &WakeSender) -> Event {
                     id,
                     &cancel,
                     &catalog,
-                    viewer.as_deref(),
+                    (viewer.as_deref(), pdf_page),
                     hydrate,
                     |body| {
                         if !cancel.load(Ordering::Acquire) {
@@ -418,7 +420,7 @@ fn inspect(
     id: RequestId,
     cancel: &Arc<AtomicBool>,
     catalog: &Catalog,
-    viewer: Option<&str>,
+    (viewer, pdf_page): (Option<&str>, u32),
     hydrate: bool,
     progress: impl Fn(String),
 ) -> Content {
@@ -516,6 +518,23 @@ fn inspect(
             ..Content::default()
         };
     }
+    if rendered.display == Display::Pdf
+        && viewer.is_none()
+        && bytes.starts_with(b"%PDF-")
+        && let Some((image, total)) = super::pdf::render(path, pdf_page.max(1), cancel)
+    {
+        let n = pdf_page.max(1);
+        let mut actions = super::pdf::actions(n, total);
+        actions.extend(rendered.actions);
+        return Content {
+            title,
+            body: format!("Page {n} of {total}"),
+            image: Some(image),
+            actions,
+            stamp: Some(file_stamp),
+            ..Content::default()
+        };
+    }
     if matches!(rendered.display, Display::Web | Display::Pdf) {
         let page = if rendered.display == Display::Pdf {
             if bytes.starts_with(b"%PDF-") {
@@ -524,8 +543,20 @@ fn inspect(
                 Err("Invalid PDF header. The document may be damaged.")
             }
         } else {
-            super::document::load(path, metadata.len(), cancel)
+            super::document::load(path, metadata.len(), cancel, viewer.is_none())
         };
+        let mut actions = rendered.actions;
+        if matches!(&page, Ok(super::document::Page::Markdown(_))) {
+            actions.insert(
+                0,
+                MenuAction {
+                    label: "Full Markdown view…".into(),
+                    action: rusty_quicklook::sdk::Action::Reopen {
+                        viewer: "builtin.web".into(),
+                    },
+                },
+            );
+        }
         let (web, body) = match page {
             Ok(p) => (Some(Box::new(p)), String::new()),
             Err(e) => (None, e.into()),
@@ -534,7 +565,7 @@ fn inspect(
             title,
             web,
             body,
-            actions: rendered.actions,
+            actions,
             stamp: Some(file_stamp),
             ..Content::default()
         };
@@ -847,6 +878,7 @@ mod tests {
             cancel: cancel.clone(),
             catalog,
             viewer: None,
+            pdf_page: 0,
             hydrate: false,
         }));
         assert!(workers.render(Work::CheckDirectory(2, PathBuf::from("."))));

@@ -9,6 +9,24 @@ pub(super) struct Grid {
     end: Cell<Pos>,
 }
 impl PreviewWindow {
+    pub fn activate_table(&self) {
+        // SAFETY: activate the requested preview immediately during input dispatch.
+        unsafe {
+            SetForegroundWindow(self.state.hwnd.get());
+        }
+    }
+    pub fn owns_enter(&self) -> bool {
+        self.state.grid.borrow().is_some() || self.state.web.borrow().is_some()
+    }
+    pub fn typing(&self) -> bool {
+        // SAFETY: local focus query only.
+        self.state
+            .grid
+            .borrow()
+            .as_ref()
+            .is_some_and(|g| unsafe { GetFocus() == g.controls[1] })
+            || self.state.web.borrow().is_some()
+    }
     pub fn set_table(&self, title: &str, table: Table) {
         let suffix = if table.clipped {
             " · Further data omitted"
@@ -273,6 +291,11 @@ pub(super) fn shortcut(m: &MSG) -> bool {
         else {
             return false;
         };
+        if matches!(m.wParam as u16, VK_PRIOR | VK_NEXT)
+            && turn_page(s, m.wParam == VK_PRIOR as usize)
+        {
+            return true;
+        }
         let guard = s.grid.borrow();
         let Some(g) = guard.as_ref() else {
             return false;

@@ -19,7 +19,6 @@ pub struct Player {
     pub html: String,
     pub path: PathBuf,
     pub mime: &'static str,
-    pub len: u64,
 }
 pub fn mime(path: &Path, b: &[u8]) -> Option<&'static str> {
     let ext = path
@@ -171,7 +170,6 @@ pub fn load(
             html,
             path: path.to_owned(),
             mime,
-            len,
         }),
     )
 }

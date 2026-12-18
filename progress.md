@@ -162,6 +162,22 @@ Use the pinned eligibility and UI behavior in [agents.md](agents.md) when constr
 | ◐ P4-07 | PDFViewer | Select and package a page renderer, virtualize page decode, match verified sizing, thumbnails, navigation and presentation, and manage passwords/errors per baseline. Pass with one-page and long documents, scans, rotated pages, fonts, links, header-matched files with no PDF extension, encrypted or corrupt inputs, and viewer cancellation during scrolling and reload. |
 | ◐ P4-08 | VideoViewer and MediaInfoViewer | Separate playback and read-only inspection. Verify track and codec capabilities per dependency and target, then implement play/pause, seek, volume, cover/metadata and other observed controls. Pass with playable audio/video examples, tracks/subtitles confirmed by reference, bad streams, unsupported codecs, a metadata-only case and interruption on close, selection change or output device change. |
 
+**P4 follow-up, December 18, 2026.** The 710 × 470 opening size was too small on larger displays. The initial window now uses 74% of the monitor work area width and 86% of its height within DPI-scaled limits. Table activation requests foreground ownership on interactive opens and focuses the native grid. The isolated Windows run confirmed both foreground and grid focus. The host leaves Enter to the table and embedded browser, including the PDF password prompt.
+
+- **Markdown.** Small documents with supported formatting use a literal-escaped native Rich Edit path up to 16 KiB. Complex markup and the explicit full view still use the offline WebView2 renderer.
+- **PDF.** Ordinary documents use a fit-to-window page from Windows.Data.Pdf. A disposable helper retains its renderer for up to three idle seconds because in-process rendering left about 74 MiB private after closing. Native page navigation, rotated pages and extensionless rendering were exercised. The full reader and encrypted documents still use WebView2. Automated captures of an owner-drawn control through PrintWindow intermittently contained only the background. Sampling the control DC verified the page itself.
+- **Media.** The previous custom HTTP range implementation served bytes through EOF regardless of the requested end. The generated player now opens the local media URL through Chromium's native file reader. The temporary HTML file belongs to the session. Video autoplay defaults to muted, with a persisted tray toggle. Separate diagnostics observed both playing states with synthetic videos. Codec availability remains runtime-dependent.
+
+The Windows release diagnostic used ten CLI opens per fixture in one resident process. Durations run from preview visibility to native content commit. They exclude input and are not direct screen-paint measurements. The largest sampled private byte sums include the helper. Startup used 2.26 MiB. After interruption and text recovery the process tree returned to one process and 4.46 MiB after five seconds.
+
+| Input | Median ms | p95 ms | Largest sampled private MiB |
+| --- | ---: | ---: | ---: |
+| 4 KiB Markdown | 9.4 | 20.5 | 3.66 |
+| One-page PDF including cold renderer | 28.35 | 238.0 | 87.05 |
+| 200-page PDF, warm renderer | 33.75 | 45.5 | 87.86 |
+
+The older browser navigation timings below have a different endpoint. No matched upstream comparison is implied.
+
 **Release diagnostic, December 17, 2026.** On Windows 10.0.26300, the final run of `scripts/viewer-benchmark.py` sampled 2.22 MiB private at startup and 5.11 MiB five seconds after interrupted opens and text recovery. All child processes exited. The test used one resident host, a fresh data directory and ten CLI opens per generated file in the order below. Timing starts at window visibility. CSV ends at host commit, documents at WebView2 navigation completion, and media at loaded data. These are diagnostic events, not input-to-pixel latency. With ten samples the nearest-rank p95 is the maximum. Memory is the largest sampled sum of private bytes in the process tree. CPU covers the host only, including close. The benchmark uses Python with psutil, Pillow, reportlab and imageio-ffmpeg for video fixtures. Set `RUNS=10` and `CASES=small.csv large.csv test.md test.html one.pdf long.pdf silent.wav movie.mp4 movie.webm`.
 
 | Input | Median ms | p95 ms | Private MiB | Host CPU ms/open |

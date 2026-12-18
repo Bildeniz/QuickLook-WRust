@@ -40,6 +40,7 @@ mail-parser = "0.11"
 lofty = { version = "=0.24.0", default-features = false }
 mp4 = "0.14"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+tempfile = "3"
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -47,6 +48,8 @@ embed-resource = "3.0.12"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
     "ApplicationModel_DataTransfer",
+    "Data_Pdf",
+    "Graphics_Imaging",
     "Win32_UI_Controls_RichEdit",
     "Foundation",
     "Storage",

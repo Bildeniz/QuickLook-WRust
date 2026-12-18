@@ -13,6 +13,7 @@ pub(super) struct Session {
     controller: RefCell<Option<ICoreWebView2Controller>>,
     bounds: Cell<Bounds>,
     status: HWND,
+    file: RefCell<Option<tempfile::NamedTempFile>>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -66,6 +67,14 @@ impl Session {
                             let mut text = PWSTR::null();
                             v.DocumentTitle(&mut text)?;
                             match take_pwstr(text).as_str() {
+                                status @ ("Playing muted" | "Playing" | "Ended") => {
+                                    let stage = match status {
+                                        "Playing muted" => "playing_muted",
+                                        "Playing" => "playing",
+                                        _ => "playback_ended",
+                                    };
+                                    emit(&state, |_| PreviewEvent::Playback(s.request, stage))
+                                }
                                 "Ready" => {
                                     emit(&state, |_| PreviewEvent::MediaStatus(s.request, true))
                                 }
@@ -89,36 +98,58 @@ impl Session {
                 })),
                 &mut token,
             )?;
-            let (target, mime) = match &page {
-                Page::Media(_) => (
-                    "https://preview.invalid/player.html",
+            // Chromium handles native file seeks and byte ranges. Only the bundled
+            // player is written here. No media bytes are copied or served over HTTP.
+            let (target, mime, stream) = match page {
+                Page::Markdown(_) => return Ok(()),
+                Page::Media(p) => {
+                    use std::io::Write;
+                    let url = url::Url::from_file_path(&p.path).map_err(|_| {
+                        windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)
+                    })?;
+                    let html = p.html.replacen(
+                        "src=\"/stream\"",
+                        &format!("src=\"{}\"", crate::windows::document::escape(url.as_str())),
+                        1,
+                    );
+                    let mut file = tempfile::Builder::new()
+                        .prefix("rusty-player-")
+                        .suffix(".html")
+                        .tempfile()
+                        .map_err(|_| {
+                            windows::core::Error::from(windows::Win32::Foundation::E_FAIL)
+                        })?;
+                    file.write_all(html.as_bytes()).map_err(|_| {
+                        windows::core::Error::from(windows::Win32::Foundation::E_FAIL)
+                    })?;
+                    let target = url::Url::from_file_path(file.path()).map_err(|_| {
+                        windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)
+                    })?;
+                    self.file.replace(Some(file));
+                    (target.to_string(), "text/html", None)
+                }
+                Page::Html(html) => (
+                    "https://preview.invalid/document.html".to_owned(),
                     "text/html; charset=utf-8",
+                    Some(
+                        windows::Win32::UI::Shell::SHCreateMemStream(Some(html.as_bytes()))
+                            .ok_or_else(windows::core::Error::from_thread)?,
+                    ),
                 ),
-                Page::Html(_) => (
-                    "https://preview.invalid/document.html",
-                    "text/html; charset=utf-8",
-                ),
-                Page::Pdf(_) => ("https://preview.invalid/document.pdf", "application/pdf"),
-            };
-            {
-                use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStreamOnFileEx};
-                let mut media = None;
-                let stream = match page {
-                    Page::Media(p) => {
-                        media = Some((p.path, p.len, p.mime));
-                        SHCreateMemStream(Some(p.html.as_bytes()))
-                            .ok_or_else(windows::core::Error::from_thread)?
-                    }
-                    Page::Html(html) => SHCreateMemStream(Some(html.as_bytes()))
-                        .ok_or_else(windows::core::Error::from_thread)?,
-                    Page::Pdf(path) => SHCreateStreamOnFileEx(
+                Page::Pdf(path) => (
+                    "https://preview.invalid/document.pdf".to_owned(),
+                    "application/pdf",
+                    Some(windows::Win32::UI::Shell::SHCreateStreamOnFileEx(
                         &HSTRING::from(path.as_os_str()),
                         0x40,
                         0,
                         false,
                         None,
-                    )?,
-                };
+                    )?),
+                ),
+            };
+            if let Some(stream) = stream {
+                let target = target.clone();
                 v.AddWebResourceRequestedFilter(
                     &HSTRING::from("*"),
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
@@ -130,11 +161,7 @@ impl Session {
                             let mut uri = PWSTR::null();
                             req.Uri(&mut uri)?;
                             let uri = take_pwstr(uri);
-                            let response = if uri == "https://preview.invalid/stream"
-                                && let Some((path, len, kind)) = &media
-                            {
-                                media_response(&env, &req, path, *len, kind)?
-                            } else if uri == target {
+                            let response = if uri == target {
                                 env.CreateWebResourceResponse(
                                     &stream,
                                     200,
@@ -159,13 +186,14 @@ impl Session {
                 )?;
             }
             let weak = Rc::downgrade(self);
+            let allowed = target.clone();
             v.add_NavigationStarting(
                 &NavigationStartingEventHandler::create(Box::new(move |_, a| {
                     if let Some(a) = a {
                         let mut uri = PWSTR::null();
                         a.Uri(&mut uri)?;
                         let uri = take_pwstr(uri);
-                        if uri.split('#').next() != Some(target) {
+                        if uri.split('#').next() != Some(allowed.as_str()) {
                             a.SetCancel(true)?;
                             let mut user = Default::default();
                             a.IsUserInitiated(&mut user)?;
@@ -208,12 +236,49 @@ impl Session {
                 &mut token,
             )?;
             c.SetIsVisible(true)?;
-            v.Navigate(&HSTRING::from(target))
+            v.Navigate(&HSTRING::from(if mime == "application/pdf" {
+                format!("{target}#view=Fit")
+            } else {
+                target.to_owned()
+            }))
         }
     }
 }
 impl PreviewWindow {
-    pub fn set_web(&self, title: &str, page: Page) {
+    pub fn set_web(&self, title: &str, mut page: Page, mute: bool) {
+        if let Page::Markdown(rtf) = page {
+            self.set_content(title, "");
+            if !text::open(
+                &self.state,
+                title,
+                rtf,
+                TextSettings {
+                    line_numbers: false,
+                    wrap: true,
+                    ..Default::default()
+                },
+                true,
+            ) {
+                self.set_content(
+                    title,
+                    "Rich Edit unavailable. Choose Full Markdown view in More.",
+                )
+            }
+            return;
+        }
+        if let Page::Media(p) = &mut page
+            && p.mime.starts_with("video/")
+        {
+            p.html = p.html.replacen(
+                "<video ",
+                if mute {
+                    "<video autoplay muted "
+                } else {
+                    "<video autoplay "
+                },
+                1,
+            );
+        }
         self.set_content(title, "Preparing document…");
         let state = &self.state;
         let session = Rc::new(Session {
@@ -221,6 +286,7 @@ impl PreviewWindow {
             request: state.request.get(),
             controller: RefCell::new(None),
             bounds: Cell::default(),
+            file: RefCell::default(),
             status: state.controls.get().content,
         });
         state.web.replace(Some(session.clone()));
@@ -272,6 +338,9 @@ impl PreviewWindow {
                     Ok(())
                 }));
             let options = CoreWebView2EnvironmentOptions::default();
+            options.set_additional_browser_arguments(
+                "--autoplay-policy=no-user-gesture-required".into(),
+            );
             options.set_language("en-US".into());
             let options: ICoreWebView2EnvironmentOptions = options.into();
             if CreateCoreWebView2EnvironmentWithOptions(
@@ -326,63 +395,5 @@ pub(super) fn confirm(parent: HWND, u: String) {
                 SW_SHOWNORMAL,
             );
         }
-    }
-}
-
-/// Pass a seekable file stream to WebView2, including the offset for a seek.
-/// No media payload is buffered in the host.
-fn media_response(
-    env: &ICoreWebView2Environment,
-    req: &ICoreWebView2WebResourceRequest,
-    path: &std::path::Path,
-    len: u64,
-    kind: &str,
-) -> WinResult<ICoreWebView2WebResourceResponse> {
-    use windows::Win32::{System::Com::STREAM_SEEK_SET, UI::Shell::SHCreateStreamOnFileEx};
-    // SAFETY: all COM objects are used on the preview STA. Each response owns
-    // a separate read-only stream, so seeks cannot disturb a previous request.
-    unsafe {
-        let headers = req.Headers()?;
-        let mut range = PWSTR::null();
-        let start = if headers
-            .GetHeader(&HSTRING::from("Range"), &mut range)
-            .is_ok()
-        {
-            let header = take_pwstr(range);
-            let Some(n) = header
-                .strip_prefix("bytes=")
-                .and_then(|v| v.split_once('-'))
-                .and_then(|(v, _)| v.parse::<u64>().ok())
-                .filter(|v| *v < len)
-            else {
-                return env.CreateWebResourceResponse(
-                    None,
-                    416,
-                    &HSTRING::from("Range Not Satisfiable"),
-                    &HSTRING::from(format!("Content-Range: bytes */{len}")),
-                );
-            };
-            Some(n)
-        } else {
-            None
-        };
-        let mut fields = format!(
-            "Content-Type: {kind}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nContent-Length: {}",
-            len - start.unwrap_or(0)
-        );
-        let file = SHCreateStreamOnFileEx(&HSTRING::from(path.as_os_str()), 0x40, 0, false, None)?;
-        let (status, reason) = if let Some(n) = start {
-            file.Seek(n as i64, STREAM_SEEK_SET, None)?;
-            fields.push_str(&format!("\r\nContent-Range: bytes {n}-{}/{len}", len - 1));
-            (206, "Partial Content")
-        } else {
-            (200, "OK")
-        };
-        env.CreateWebResourceResponse(
-            &file,
-            status,
-            &HSTRING::from(reason),
-            &HSTRING::from(fields),
-        )
     }
 }

@@ -41,6 +41,7 @@ pub fn matches(path: &Path, ext: &[&str]) -> bool {
         .is_some_and(|e| ext.iter().any(|v| v.eq_ignore_ascii_case(e)))
 }
 pub enum Page {
+    Markdown(String),
     Media(super::media::Player),
     Pdf(std::path::PathBuf),
     Html(String),
@@ -199,7 +200,12 @@ fn sanitize(raw: &str, path: &Path, cancel: Arc<AtomicBool>, assets: Assets) -> 
         r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>:root{{color-scheme:light dark;font:16px/1.6 'Segoe UI'}}body{{margin:24px auto;max-width:860px;padding:0 24px;overflow-wrap:anywhere}}img{{max-width:100%}}pre,details,blockquote{{background:#8882;padding:12px;border-radius:6px;overflow:auto}}table{{border-collapse:collapse}}th,td{{padding:5px 12px;border:1px solid #8888}}summary{{cursor:pointer}}a{{color:#448ddd}}</style>{html}"#
     )
 }
-pub fn load(path: &Path, len: u64, cancel: &Arc<AtomicBool>) -> Result<Page, &'static str> {
+pub fn load(
+    path: &Path,
+    len: u64,
+    cancel: &Arc<AtomicBool>,
+    fast: bool,
+) -> Result<Page, &'static str> {
     let fail = "Cannot display this document. Reopen as Text to inspect the source.";
     if len > 1024 * 1024 {
         return Err("Document exceeds 1 MiB. Reopen as Text for a partial preview.");
@@ -250,6 +256,9 @@ pub fn load(path: &Path, len: u64, cancel: &Arc<AtomicBool>) -> Result<Page, &'s
         } else if matches(path, &["mermaid"]) || matches(path, &["mmd"]) && diagram_source(&s) {
             return Ok(Page::Html(diagram(&s)));
         } else {
+            if fast && let Some(rtf) = super::preview::simple_markdown(&s) {
+                return Ok(Page::Markdown(rtf));
+            }
             markdown(&s)
         }
     };

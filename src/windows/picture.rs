@@ -297,26 +297,34 @@ pub(super) unsafe fn paint(state: &WindowState, item: &DRAWITEMSTRUCT) {
         FillRect(dc, &rect, GetStockObject(DC_BRUSH));
         SetStretchBltMode(dc, HALFTONE);
         SetBrushOrgEx(dc, 0, 0, std::ptr::null_mut());
-        StretchDIBits(
-            dc,
-            rect.left + (w - dw) / 2 + p.pan.0,
-            rect.top + (h - dh) / 2 + p.pan.1,
-            dw,
-            dh,
-            0,
-            0,
-            width,
-            height,
-            if p.opaque {
-                p.source.bgra.as_ptr()
-            } else {
-                p.pixels.as_ptr()
-            }
-            .cast(),
-            &info,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
+        let paint = || {
+            StretchDIBits(
+                dc,
+                rect.left + (w - dw) / 2 + p.pan.0,
+                rect.top + (h - dh) / 2 + p.pan.1,
+                dw,
+                dh,
+                0,
+                0,
+                width,
+                height,
+                if p.opaque {
+                    p.source.bgra.as_ptr()
+                } else {
+                    p.pixels.as_ptr()
+                }
+                .cast(),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            )
+        };
+        // Some display drivers reject high-quality scaling. Retry the
+        // same source and destination with the driver's basic stretch mode.
+        if matches!(paint(), 0 | -1) {
+            SetStretchBltMode(dc, windows_sys::Win32::Graphics::Gdi::COLORONCOLOR);
+            paint();
+        }
         if saved != 0 {
             RestoreDC(dc, saved);
         }

@@ -49,6 +49,7 @@ pub const TOPMOST: usize = 6;
 pub const UPDATES: usize = 7;
 pub const RESTART: usize = 8;
 pub const QUIT: usize = 9;
+pub const MUTE_VIDEOS: usize = 11;
 pub const RELOAD_SETTINGS: usize = 10;
 
 pub struct Tray {
@@ -205,6 +206,12 @@ impl Tray {
             settings.close_on_lost_focus,
         );
         item(menu, TOPMOST, "Keep new previews on top", settings.topmost);
+        item(
+            menu,
+            MUTE_VIDEOS,
+            "Start videos muted",
+            settings.mute_videos,
+        );
         item(menu, UPDATES, "About and updates", false);
         // SAFETY: separator parameters have no data.
         unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) };
