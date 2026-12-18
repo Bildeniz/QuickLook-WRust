@@ -68,6 +68,29 @@ pwsh -File ./scripts/native-smoke.ps1 -Binary ./target/release/rusty-quicklook.e
 
 The native smoke script uses a unique data directory and generated files. It checks resident commands, Unicode input paths, generation changes, fullscreen round trips, closure and shutdown without restarting an installed QuickLook. It collects application-level timing and private memory samples. Enable opt-in JSONL timing for local diagnostics by setting `QUICKLOOK_WRUST_TRACE=1` before starting the resident process. The [reference replay guide](scripts/reference-smoke.md) explains how to collect comparable upstream data in a separate test session.
 
+## Explorer preview results
+
+On one Windows 11 x64 desktop, two sequential QuickLook 4.6.0 portable runs and one Rusty Quicklook release run matched **19 checks across 12 scenarios**. The [cases](scripts/reference-smoke-cases.json) cover selection, keyboard behavior, Unicode paths and visible preview content. Separate runs confirmed Escape, holding Space and opening a nested ZIP folder. Both QuickLook runs needed a second Space on the Unicode file after arrow navigation. The CSV content check passed even though Rusty Quicklook left keyboard focus in Explorer. See [open issues](progress.md#preview-issues).
+
+### Sampled private memory (MiB)
+
+Each cell sums private bytes for the resident process and its descendants. The same ten local fixtures were used with one app running at a time. Rust tracing was enabled. Idle was sampled after ten seconds and recovery four seconds after the final close.
+
+| Sample | QuickLook A | QuickLook B | Rusty Quicklook |
+|---|---:|---:|---:|
+| Idle | 208.68 | 210.88 | 2.48 |
+| Text | 304.62 | 303.95 | 3.66 |
+| Rust source | 293.62 | 293.12 | 3.64 |
+| Bitmap | 295.92 | 293.47 | 4.38 |
+| PDF | 305.27 | 305.23 | 11.59 |
+| CSV | 370.83 | 370.43 | 4.44 |
+| ZIP | 371.78 | 368.86 | 3.98 |
+| Folder | 372.93 | 368.59 | 5.28 |
+| Unknown extension | 314.01 | 306.91 | 6.91 |
+| After close | 238.16 | 237.50 | 6.93 |
+
+These are snapshots of committed private memory on a shared desktop. Peak memory, private working set and opening latency were not measured here. Default scaling, viewer features and rendering quality differed. A [paired benchmark](progress.md#paired-performance-benchmark) with equivalent output is still pending.
+
 ## Current scope
 
 The core path uses Win32, native controls, Shell COM and Rust preview workers. Explorer and Desktop selection and Everything 1.5 have code paths. The [implementation status](progress.md#p0-p2-implementation-status) identifies which flows have been exercised and lists pending shell and rendering coverage.
